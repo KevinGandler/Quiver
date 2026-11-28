@@ -23,12 +23,12 @@
 
 - [x] 0.17 Neues Logo (Köcher mit Pfeilen) im Tray, in der Taskleiste und in den Einstellungen
 - [x] 0.18 Icons aus dem Dock auf den Desktop / in Ordner ziehen (Windows-Drag & Drop)
+- [x] 0.19 Update-Prüfung bei jedem Start + Hinweis oben rechts, Icon + Name in der EXE (Task-Manager, Autostart), Eintrag in Windows „Installierte Apps“ zum Deinstallieren
 
 ## Als Nächstes
 
 ## Für Version 1.0.0
 - [ ] **Hinweis beim ersten Start:** Kurze Info, dass man in den Einstellungen mehrere Docks
       aktivieren kann (erst zu v1.0.0 einbauen, damit es beim Entwickeln nicht nervt)
-- [ ] Eigenes Programm-Icon (EXE + Tray)
 - [ ] Release-Build, GitHub-Release, Spenden-Knopf (Ko-fi / PayPal)
       (GitHub-Projekt muss `KevinGandler/quiver` heißen — sonst `REPO` in update.rs anpassen)

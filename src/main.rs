@@ -10,6 +10,7 @@ mod config;
 mod dock;
 mod einstellungen;
 mod icons;
+mod installation;
 mod lage;
 mod logo;
 mod menue;
@@ -43,6 +44,11 @@ fn main() {
         einstellungen::starte();
         return;
     }
+    // "--deinstallieren": kommt aus den Windows-Einstellungen (Apps → Deinstallieren)
+    if argumente.iter().any(|a| a == "--deinstallieren") {
+        installation::deinstallieren();
+        return;
+    }
     // "--umbenennen <dock> <pfad>": kleiner Dialog zum Umbenennen einer App
     if argumente.get(1).map(String::as_str) == Some("--umbenennen") {
         if let (Some(dock), Some(pfad)) = (argumente.get(2).and_then(|d| d.parse().ok()), argumente.get(3)) {
@@ -67,6 +73,10 @@ fn main() {
 
     // Alter Autostart-Eintrag ("KevDock" / "Hafen") → auf Quiver umstellen
     autostart::alten_eintrag_umziehen();
+    // In der Autostart-Liste (Task-Manager) immer sichtbar sein — an oder aus
+    autostart::beim_start();
+    // In Windows als installierte App eintragen (Einstellungen → Apps → Deinstallieren)
+    installation::registrieren();
 
     // Steuerfenster, Tray-Icon und alle Docks starten
     if let Err(fehler) = dock::starte() {

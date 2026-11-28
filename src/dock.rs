@@ -427,8 +427,8 @@ pub fn starte() -> Result<(), String> {
         let _: HWINEVENTHOOK = SetWinEventHook(0x0003, 0x0003, null_mut(), Some(fenster_ereignis_global), 0, 0, flags);
         laufend_aktualisieren();
 
-        // Update-Prüfung: nicht gleich beim Start (da hat der PC genug zu tun), sondern nach 20 s
-        SetTimer(steuer, TIMER_UPDATE, 20_000, None);
+        // Update-Prüfung: bei jedem Start — kurz danach, damit der Start selbst schnell bleibt
+        SetTimer(steuer, TIMER_UPDATE, 5_000, None);
         // Icons kommen beim Start aus dem Zwischenspeicher. Nach 30 s werden alte aufgefrischt.
         SetTimer(steuer, TIMER_ICONS, 30_000, None);
     }
@@ -2475,12 +2475,10 @@ unsafe extern "system" fn steuer_ereignis(fenster: HWND, nachricht: u32, w: WPAR
         }
         // Hintergrund-Prüfung hat eine neue Version gefunden → Benachrichtigung
         crate::update::WM_UPDATE => {
+            // Keine aufdringliche Benachrichtigung — nur ein Hinweis im Tray-Text und -Menü.
+            // Groß angezeigt wird das Update oben rechts im Einstellungsfenster.
             if let Some(neu) = crate::update::gefunden() {
-                tray::hinweis(
-                    fenster,
-                    &format!("Quiver {} ist da", neu.version),
-                    "Klick hier (oder Rechtsklick aufs Tray-Symbol), um die neue Version herunterzuladen.",
-                );
+                tray::text_setzen(fenster, &format!("Quiver – Update {} verfügbar", neu.version));
             }
             0
         }

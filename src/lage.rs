@@ -228,6 +228,15 @@ fn bahn(kante: Kante, u: &Umfeld) -> (f32, f32, f32) {
     }
 }
 
+/// Die ganze Strecke entlang der Kante — ohne Rücksicht auf andere Docks.
+/// Darauf bezieht sich die Position (0..1): Kommt links ein Dock dazu, bleibt ein Dock oben
+/// trotzdem an seiner Stelle und weicht nur aus, wenn es sonst überdeckt würde.
+fn bahn_voll(kante: Kante, u: &Umfeld) -> (f32, f32) {
+    let frei = Umfeld { vorne: 0.0, hinten: 0.0, ..*u };
+    let (anfang, ende, _) = bahn(kante, &frei);
+    (anfang, ende)
+}
+
 /// Wie stark wächst das Dock beim Drüberfahren (in Icon-Breiten)?
 fn zoom_breite(e: &Einstellungen) -> f32 {
     (e.hover_zoom - 1.0).max(0.0) * if e.welle { WELLE_BREITE } else { 1.0 }
@@ -270,9 +279,14 @@ pub fn mitte_und_abstand(kante: Kante, position: f32, e: &Einstellungen, anzahl_
     let g = icon_px(kante, e, anzahl_apps, u);
     let (laenge, dicke) = grundmasse(e, anzahl_apps, g, u.s);
     let (anfang, ende, quer) = bahn(kante, u);
-    // Position 0..1 verteilt das Dock auf den freien Platz → es bleibt immer ganz sichtbar
-    let spiel = ((ende - anfang) - laenge).max(0.0);
-    let mitte = anfang + laenge / 2.0 + position.clamp(0.0, 1.0) * spiel;
+    // Position 0..1 gilt für die ganze Kante → das Dock bleibt, wo es ist, auch wenn
+    // seitlich ein Dock dazukommt ...
+    let (voll_anfang, voll_ende) = bahn_voll(kante, u);
+    let spiel = ((voll_ende - voll_anfang) - laenge).max(0.0);
+    let wunsch = voll_anfang + laenge / 2.0 + position.clamp(0.0, 1.0) * spiel;
+    // ... und rückt nur so weit zur Seite, wie nötig ist, damit es nichts überdeckt
+    let (min, max_mitte) = (anfang + laenge / 2.0, ende - laenge / 2.0);
+    let mitte = if min <= max_mitte { wunsch.clamp(min, max_mitte) } else { (anfang + ende) / 2.0 };
     let max = (quer - dicke - platz_innen(e, g, u.s)).max(0.0);
     let abstand = (e.abstand_unten as f32 * u.s).clamp(0.0, max);
     (mitte, abstand)
@@ -290,7 +304,7 @@ pub fn max_abstand_einstellung(kante: Kante, e: &Einstellungen, u: &Umfeld) -> i
 pub fn position_aus_mitte(kante: Kante, mitte: f32, e: &Einstellungen, anzahl_apps: usize, u: &Umfeld) -> f32 {
     let g = icon_px(kante, e, anzahl_apps, u);
     let (laenge, _) = grundmasse(e, anzahl_apps, g, u.s);
-    let (anfang, ende, _) = bahn(kante, u);
+    let (anfang, ende) = bahn_voll(kante, u);
     let spiel = ((ende - anfang) - laenge).max(0.0);
     if spiel < 1.0 {
         return 0.5;

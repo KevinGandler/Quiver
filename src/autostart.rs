@@ -8,8 +8,8 @@
 use std::ptr::{null, null_mut};
 use windows_sys::w;
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
-    HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ,
+    RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_BINARY, REG_SZ,
 };
 
 const PFAD: *const u16 = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
@@ -22,8 +22,52 @@ fn oeffnen(rechte: u32) -> Option<HKEY> {
     (ok == 0).then_some(schluessel)
 }
 
-/// Ist Quiver im Autostart eingetragen?
+/// Hier merkt sich Windows, ob ein Autostart-Eintrag im Task-Manager deaktiviert wurde
+const GENEHMIGT: *const u16 = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run");
+
+/// Ist Quiver im Autostart eingetragen — und nicht im Task-Manager deaktiviert?
 pub fn ist_an() -> bool {
+    let Some(schluessel) = oeffnen(KEY_QUERY_VALUE) else { return false };
+    let mut groesse = 0u32;
+    let ok = unsafe { RegQueryValueExW(schluessel, NAME, null(), null_mut(), null_mut(), &mut groesse) };
+    unsafe {
+        RegCloseKey(schluessel);
+    }
+    ok == 0 && !im_taskmanager_aus()
+}
+
+/// Im Task-Manager unter "Autostart-Apps" deaktiviert? (Windows schreibt dann ein Byte
+/// mit ungerader Zahl, z. B. 03 = aus, 02 = an.)
+fn im_taskmanager_aus() -> bool {
+    let mut schluessel: HKEY = null_mut();
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, GENEHMIGT, 0, KEY_QUERY_VALUE, &mut schluessel) } != 0 {
+        return false;
+    }
+    let mut daten = [0u8; 12];
+    let mut groesse = daten.len() as u32;
+    let ok = unsafe { RegQueryValueExW(schluessel, NAME, null(), null_mut(), daten.as_mut_ptr(), &mut groesse) };
+    unsafe {
+        RegCloseKey(schluessel);
+    }
+    ok == 0 && groesse > 0 && daten[0] & 1 == 1
+}
+
+/// Der Schalter, den auch der Task-Manager benutzt: 02 = an, 03 = aus
+fn taskmanager_schalter(an: bool) {
+    let mut schluessel: HKEY = null_mut();
+    // Öffnen — oder anlegen, falls Windows den Schlüssel noch nie gebraucht hat
+    if unsafe { RegCreateKeyW(HKEY_CURRENT_USER, GENEHMIGT, &mut schluessel) } != 0 {
+        return;
+    }
+    let daten = [if an { 2u8 } else { 3u8 }, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    unsafe {
+        RegSetValueExW(schluessel, NAME, 0, REG_BINARY, daten.as_ptr(), daten.len() as u32);
+        RegCloseKey(schluessel);
+    }
+}
+
+/// Ist Quiver überhaupt in der Autostart-Liste (egal ob an oder aus)?
+fn eingetragen() -> bool {
     let Some(schluessel) = oeffnen(KEY_QUERY_VALUE) else { return false };
     let mut groesse = 0u32;
     let ok = unsafe { RegQueryValueExW(schluessel, NAME, null(), null_mut(), null_mut(), &mut groesse) };
@@ -33,25 +77,59 @@ pub fn ist_an() -> bool {
     ok == 0
 }
 
-/// Autostart ein- oder ausschalten. Gibt `true` zurück, wenn es geklappt hat.
-pub fn setzen(an: bool) -> bool {
+/// Unseren Eintrag in die Autostart-Liste schreiben (Pfad zu genau dieser quiver.exe)
+fn eintragen() -> bool {
     let Some(schluessel) = oeffnen(KEY_SET_VALUE) else { return false };
-    let ok = if an {
-        // Pfad zu genau dieser quiver.exe, in Anführungszeichen (falls Leerzeichen drin sind)
-        let Ok(exe) = std::env::current_exe() else {
-            unsafe { RegCloseKey(schluessel) };
-            return false;
-        };
-        let text: Vec<u16> = format!("\"{}\"", exe.display()).encode_utf16().chain(std::iter::once(0)).collect();
-        unsafe { RegSetValueExW(schluessel, NAME, 0, REG_SZ, text.as_ptr() as *const u8, (text.len() * 2) as u32) == 0 }
-    } else {
-        let ergebnis = unsafe { RegDeleteValueW(schluessel, NAME) };
-        ergebnis == 0 || ergebnis == 2 // 2 = war gar nicht eingetragen → auch gut
+    let Ok(exe) = std::env::current_exe() else {
+        unsafe { RegCloseKey(schluessel) };
+        return false;
     };
+    // In Anführungszeichen (falls Leerzeichen im Pfad sind)
+    let text: Vec<u16> = format!("\"{}\"", exe.display()).encode_utf16().chain(std::iter::once(0)).collect();
+    let ok = unsafe { RegSetValueExW(schluessel, NAME, 0, REG_SZ, text.as_ptr() as *const u8, (text.len() * 2) as u32) == 0 };
     unsafe {
         RegCloseKey(schluessel);
     }
     ok
+}
+
+/// Autostart ein- oder ausschalten. Gibt `true` zurück, wenn es geklappt hat.
+///
+/// Quiver bleibt dabei IMMER in der Autostart-Liste stehen — nur der Schalter ändert sich.
+/// So siehst du es auch im Task-Manager unter "Autostart-Apps" und kannst es dort ein- und
+/// ausschalten. Beide Wege zeigen immer dasselbe an.
+pub fn setzen(an: bool) -> bool {
+    let ok = eintragen();
+    taskmanager_schalter(an);
+    ok
+}
+
+/// Beim Start: Pfad aktuell halten (falls quiver.exe verschoben wurde) und sicherstellen, dass
+/// Quiver in der Autostart-Liste auftaucht. Neu eingetragen ist es erst mal AUS.
+pub fn beim_start() {
+    if eingetragen() {
+        eintragen(); // Pfad auffrischen — an/aus bleibt, wie es war
+    } else {
+        eintragen();
+        taskmanager_schalter(false);
+    }
+}
+
+/// Komplett aus der Autostart-Liste entfernen (beim Deinstallieren)
+pub fn entfernen() {
+    if let Some(schluessel) = oeffnen(KEY_SET_VALUE) {
+        unsafe {
+            RegDeleteValueW(schluessel, NAME);
+            RegCloseKey(schluessel);
+        }
+    }
+    let mut schluessel: HKEY = null_mut();
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, GENEHMIGT, 0, KEY_SET_VALUE, &mut schluessel) } == 0 {
+        unsafe {
+            RegDeleteValueW(schluessel, NAME);
+            RegCloseKey(schluessel);
+        }
+    }
 }
 
 /// Umzug von alten Namen: War noch ein Autostart-Eintrag "KevDock" oder "Hafen" da, wird er

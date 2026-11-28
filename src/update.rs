@@ -36,6 +36,35 @@ pub fn gefunden() -> Option<NeueVersion> {
     GEFUNDEN.lock().ok()?.clone()
 }
 
+/// Ergebnis einer Prüfung
+#[derive(Clone)]
+pub enum Stand {
+    /// Läuft noch
+    Pruefe,
+    /// Wir haben die neueste Version
+    Aktuell,
+    /// Es gibt eine neuere
+    Neu(NeueVersion),
+    /// GitHub nicht erreichbar (kein Internet, ...)
+    Fehler,
+}
+
+/// Jetzt prüfen und auf die Antwort warten (darum nur in einem eigenen Thread aufrufen!)
+pub fn jetzt_pruefen() -> Stand {
+    match github_fragen().and_then(|antwort| auswerten(&antwort)) {
+        Some(neu) if ist_neuer(&neu.version, env!("CARGO_PKG_VERSION")) => Stand::Neu(neu),
+        Some(_) => Stand::Aktuell,
+        None => Stand::Fehler,
+    }
+}
+
+/// Download-Seite im Browser öffnen (nur GitHub-Links — niemals etwas anderes aus der Antwort)
+pub fn seite_oeffnen(neu: &NeueVersion) {
+    if neu.link.starts_with("https://github.com/") {
+        let _ = std::process::Command::new("explorer").arg(&neu.link).spawn();
+    }
+}
+
 /// Im Hintergrund prüfen. Meldet sich per WM_UPDATE beim Steuerfenster, wenn es etwas Neues gibt.
 pub fn pruefen(steuer: HWND) {
     let steuer = steuer as isize; // Fenster-Handle als Zahl, damit es in den Thread darf

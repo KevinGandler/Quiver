@@ -13,7 +13,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     DIB_RGB_COLORS,
 };
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -63,15 +63,11 @@ pub fn hinzufuegen(fenster: HWND) {
     }
 }
 
-/// Windows-Benachrichtigung am Tray-Symbol ("Sprechblase" unten rechts)
-pub fn hinweis(fenster: HWND, titel: &str, text: &str) {
+/// Text beim Drüberfahren über das Tray-Symbol ändern
+pub fn text_setzen(fenster: HWND, text: &str) {
     let mut d = daten(fenster);
-    d.uFlags = NIF_INFO;
-    d.dwInfoFlags = NIIF_INFO;
-    for (ziel, zeichen) in d.szInfoTitle.iter_mut().take(63).zip(titel.encode_utf16()) {
-        *ziel = zeichen;
-    }
-    for (ziel, zeichen) in d.szInfo.iter_mut().take(255).zip(text.encode_utf16()) {
+    d.uFlags = NIF_TIP;
+    for (ziel, zeichen) in d.szTip.iter_mut().take(127).zip(text.encode_utf16()) {
         *ziel = zeichen;
     }
     unsafe {

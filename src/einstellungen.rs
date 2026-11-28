@@ -15,6 +15,8 @@ use crate::dock::{STEUER_KLASSE, WM_CONFIG_NEU};
 use crate::icons;
 use crate::autostart;
 use crate::lage;
+use crate::update;
+use std::sync::{Arc, Mutex};
 use crate::oberflaeche::{self as o, Weich};
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::ptr::null;
@@ -126,6 +128,7 @@ struct EinstellungsApp {
     sicherung_meldung: Option<(String, bool)>, // Ergebnis von Export/Import (Text, ok?)
     warnung_um: Option<f64>,     // für die "Würde ein anderes Dock überdecken"-Meldung
     hatte_fokus: bool,
+    update: Arc<Mutex<Option<update::Stand>>>, // Ergebnis der Update-Prüfung (None = nie geprüft)
     lage_anim: Weich,            // Position entlang der Kante in der Vorschau (weich)
 }
 
@@ -153,12 +156,37 @@ impl EinstellungsApp {
             sicherung_meldung: None,
             warnung_um: None,
             hatte_fokus: true,
+            update: Arc::new(Mutex::new(None)),
             lage_anim: Weich::default(),
         };
         app.einblenden.setze(0.0);
         app.seitenwechsel.setze(0.0);
+        // Beim Öffnen gleich nach Updates schauen (im Hintergrund, das Fenster wartet nicht darauf)
+        if app.config.allgemein.update_pruefen {
+            app.update_pruefen(ctx);
+        }
         app.lade_icons(ctx);
         app
+    }
+
+    /// Update-Prüfung im Hintergrund starten — das Ergebnis erscheint oben rechts
+    fn update_pruefen(&self, ctx: &egui::Context) {
+        let ziel = self.update.clone();
+        let ctx = ctx.clone();
+        if let Ok(mut s) = ziel.lock() {
+            *s = Some(update::Stand::Pruefe);
+        }
+        std::thread::spawn(move || {
+            let stand = update::jetzt_pruefen();
+            if let Ok(mut s) = ziel.lock() {
+                *s = Some(stand);
+            }
+            ctx.request_repaint(); // Fenster neu malen, damit das Ergebnis erscheint
+        });
+    }
+
+    fn update_stand(&self) -> Option<update::Stand> {
+        self.update.lock().ok().and_then(|s| s.clone())
     }
 
     /// Das gerade gewählte Dock
@@ -223,6 +251,36 @@ impl EinstellungsApp {
         let knopf_groesse = Vec2::new(40.0, 30.0);
         let schliessen = Rect::from_min_size(Pos2::new(fenster.right() - 52.0, fenster.top() + 10.0), knopf_groesse);
         let minimieren = schliessen.translate(Vec2::new(-44.0, 0.0));
+
+        // Update gefunden? → kleines Schild links neben "Minimieren" (Klick = Download-Seite)
+        let neu = match self.update_stand() {
+            Some(update::Stand::Neu(v)) => Some(v),
+            _ => None,
+        };
+        let da = ui.ctx().animate_bool_with_time(egui::Id::unique("update_schild"), neu.is_some(), 0.35);
+        if let (Some(v), true) = (&neu, da > 0.0) {
+            let text = format!("Update {} verfügbar", v.version);
+            let schrift = egui::FontId::proportional(13.0);
+            let breite = ui.painter().layout_no_wrap(text.clone(), schrift.clone(), o::TEXT).size().x + 34.0;
+            let rect = Rect::from_min_size(
+                Pos2::new(minimieren.left() - 10.0 - breite + (1.0 - da) * 12.0, minimieren.top()),
+                Vec2::new(breite, knopf_groesse.y),
+            );
+            let a = ui.interact(rect, egui::Id::unique("update_schild_klick"), Sense::click());
+            let t = o::hover_anim(ui.ctx(), a.id, a.hovered());
+            let p = ui.painter();
+            p.rect_filled(rect, CornerRadius::same(15), o::deckkraft(o::mische(o::AKZENT, o::AKZENT_2, t), (0.85 + 0.15 * t) * da));
+            // Pfeil nach unten (= herunterladen)
+            let m = Pos2::new(rect.left() + 16.0, rect.center().y);
+            let strich = Stroke::new(1.7, o::deckkraft(Color32::WHITE, da));
+            p.line_segment([m + Vec2::new(0.0, -5.5), m + Vec2::new(0.0, 4.5)], strich);
+            p.line_segment([m + Vec2::new(-4.0, 1.0), m + Vec2::new(0.0, 5.0)], strich);
+            p.line_segment([m + Vec2::new(4.0, 1.0), m + Vec2::new(0.0, 5.0)], strich);
+            p.text(Pos2::new(rect.left() + 27.0, rect.center().y), egui::Align2::LEFT_CENTER, text, schrift, o::deckkraft(Color32::WHITE, da));
+            if a.on_hover_text("Download-Seite auf GitHub öffnen").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                update::seite_oeffnen(v);
+            }
+        }
 
         for (rect, ist_schliessen) in [(minimieren, false), (schliessen, true)] {
             let a = ui.interact(rect, egui::Id::unique(("fensterknopf", ist_schliessen)), Sense::click());
@@ -813,14 +871,49 @@ impl EinstellungsApp {
                 "Docks verschwinden, solange ein Spiel oder Video im Vollbild läuft",
                 &mut self.config.allgemein.vollbild_ausblenden,
             );
-            o::trenner(ui);
+        });
+        let stand = self.update_stand();
+        let mut jetzt_pruefen = false;
+        o::karte(ui, "Updates", |ui| {
             o::schalter(
                 ui,
-                "Nach Updates suchen",
-                "Schaut einmal am Tag auf GitHub nach einer neuen Version",
+                "Automatisch nach Updates suchen",
+                "Bei jedem Start von Quiver — ein Update erscheint dann oben rechts",
                 &mut self.config.allgemein.update_pruefen,
             );
+            o::trenner(ui);
+            let (text, farbe) = match &stand {
+                None => ("Noch nicht geprüft".to_string(), o::TEXT_LEISE),
+                Some(update::Stand::Pruefe) => ("Wird geprüft …".to_string(), o::TEXT_LEISE),
+                Some(update::Stand::Aktuell) => ("Du hast die neueste Version".to_string(), Color32::from_rgb(90, 200, 140)),
+                Some(update::Stand::Neu(v)) => (format!("Version {} ist verfügbar", v.version), o::AKZENT),
+                Some(update::Stand::Fehler) => ("GitHub gerade nicht erreichbar".to_string(), o::ROT),
+            };
+            ui.horizontal(|ui| {
+                ui.set_min_height(40.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(egui::RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).size(14.5));
+                    ui.label(egui::RichText::new(text).size(12.0).color(farbe));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(update::Stand::Neu(v)) = &stand {
+                        if o::knopf(ui, "Herunterladen", o::AKZENT).clicked() {
+                            update::seite_oeffnen(v);
+                        }
+                    }
+                    let laeuft = matches!(stand, Some(update::Stand::Pruefe));
+                    ui.add_enabled_ui(!laeuft, |ui| {
+                        if o::knopf(ui, "Jetzt prüfen", o::AKZENT).clicked() {
+                            jetzt_pruefen = true;
+                        }
+                    });
+                });
+            });
         });
+        if jetzt_pruefen {
+            self.update_pruefen(ui.ctx());
+        }
         if autostart != self.autostart {
             // Direkt in die Registry schreiben (gehört nicht in die config.toml)
             if autostart::setzen(autostart) {
@@ -862,6 +955,15 @@ impl EinstellungsApp {
                 if o::knopf(ui, "Ordner öffnen", o::AKZENT).clicked() {
                     if let Some(ordner) = config::config_pfad().parent() {
                         let _ = std::process::Command::new("explorer").arg(ordner).spawn();
+                    }
+                }
+            });
+            o::trenner(ui);
+            o::zeile(ui, "Quiver deinstallieren", "Geht auch über Windows-Einstellungen → Apps", |ui| {
+                if o::knopf(ui, "Deinstallieren …", o::ROT).clicked() {
+                    // Eigener Prozess: fragt nach, beendet Quiver (samt diesem Fenster) und räumt auf
+                    if let Ok(exe) = std::env::current_exe() {
+                        let _ = std::process::Command::new(exe).arg("--deinstallieren").spawn();
                     }
                 }
             });

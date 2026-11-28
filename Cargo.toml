@@ -1,7 +1,9 @@
 [package]
 name = "quiver"
-version = "0.18.2"
+version = "0.19.0"
 edition = "2021"
+description = "Quiver"
+authors = ["Kevin Gandler"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] } # Daten <-> Text umwandeln
@@ -9,6 +11,10 @@ toml = "1"                                       # das Config-Format
 
 # Einstellungsfenster (moderne Oberfläche). Nur das Nötigste eingeschaltet → kleiner & schneller.
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow"] }
+
+# Nur beim Bauen: Icon + Programm-Infos (Name, Version, Hersteller) in die EXE einbetten
+[build-dependencies]
+winresource = "0.1"
 
 [dependencies.windows-sys]
 version = "0.61"
