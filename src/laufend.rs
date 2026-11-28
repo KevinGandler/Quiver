@@ -10,11 +10,12 @@ use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows_sys::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GetClassNameW, GetWindow, GetWindowLongW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, GW_OWNER,
-    WS_EX_TOOLWINDOW,
+    EnumChildWindows, EnumWindows, GetClassNameW, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_TOOLWINDOW,
 };
 
 /// Woran erkennen wir, dass eine Dock-App läuft?
@@ -121,7 +122,15 @@ fn registry_zahl(schluessel: &str, wert: &str) -> Option<u32> {
     let mut zahl: u32 = 0;
     let mut groesse: u32 = 4;
     let ok = unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, s.as_ptr(), w.as_ptr(), RRF_RT_REG_DWORD, null_mut(), &mut zahl as *mut u32 as *mut c_void, &mut groesse)
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            s.as_ptr(),
+            w.as_ptr(),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            &mut zahl as *mut u32 as *mut c_void,
+            &mut groesse,
+        )
     };
     (ok == 0).then_some(zahl)
 }
@@ -173,7 +182,8 @@ unsafe extern "system" fn kind_pruefen(fenster: HWND, daten: LPARAM) -> i32 {
 /// Unsichtbar gemachte Fenster (z. B. Store-Apps im Hintergrund, andere virtuelle Desktops)
 unsafe fn ist_versteckt(fenster: HWND) -> bool {
     let mut versteckt: u32 = 0;
-    DwmGetWindowAttribute(fenster, DWMWA_CLOAKED as u32, &mut versteckt as *mut u32 as *mut c_void, 4) >= 0 && versteckt != 0
+    DwmGetWindowAttribute(fenster, DWMWA_CLOAKED as u32, &mut versteckt as *mut u32 as *mut c_void, 4) >= 0
+        && versteckt != 0
 }
 
 unsafe fn klassen_name(fenster: HWND) -> String {
@@ -211,7 +221,9 @@ fn verknuepfung_aufloesen(pfad: &str) -> Option<String> {
 
     unsafe {
         let mut link: *mut c_void = null_mut();
-        if CoCreateInstance(&CLSID_SHELL_LINK, null_mut(), CLSCTX_INPROC_SERVER, &IID_ISHELL_LINK_W, &mut link) < 0 || link.is_null() {
+        if CoCreateInstance(&CLSID_SHELL_LINK, null_mut(), CLSCTX_INPROC_SERVER, &IID_ISHELL_LINK_W, &mut link) < 0
+            || link.is_null()
+        {
             return None;
         }
         let tabelle = *(link as *const *const usize);
@@ -231,7 +243,9 @@ fn verknuepfung_aufloesen(pfad: &str) -> Option<String> {
                 let mut puffer = [0u16; 1024];
                 // WIN32_FIND_DATAW ist 592 Bytes groß — wir brauchen sie nicht, geben aber Platz
                 let mut find_daten = [0u8; 600];
-                if get_path(link, puffer.as_mut_ptr(), puffer.len() as i32, find_daten.as_mut_ptr() as *mut c_void, 0) >= 0 {
+                if get_path(link, puffer.as_mut_ptr(), puffer.len() as i32, find_daten.as_mut_ptr() as *mut c_void, 0)
+                    >= 0
+                {
                     let laenge = puffer.iter().position(|&z| z == 0).unwrap_or(0);
                     if laenge > 0 {
                         ergebnis = Some(String::from_utf16_lossy(&puffer[..laenge]));

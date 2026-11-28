@@ -26,7 +26,8 @@ pub fn fett(groesse: f32) -> egui::FontId {
 fn schriften_laden(ctx: &egui::Context) {
     use egui::FontFamily;
     let mut schriften = egui::FontDefinitions::default();
-    let ordner = std::path::PathBuf::from(std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into())).join("Fonts");
+    let ordner =
+        std::path::PathBuf::from(std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into())).join("Fonts");
     let mut laden = |name: &str, datei: &str| -> bool {
         match std::fs::read(ordner.join(datei)) {
             Ok(bytes) => {
@@ -290,10 +291,8 @@ pub fn text_zeile(ui: &mut egui::Ui, name: &str, hinweis: &str, text: &mut Strin
 /// `gesperrt[i] == true` → Knopf i kann nicht gewählt werden. Gibt den neu gewählten zurück.
 pub fn segmente(ui: &mut egui::Ui, id: egui::Id, namen: &[String], aktuell: usize, gesperrt: &[bool]) -> Option<usize> {
     let schrift = egui::FontId::proportional(13.5);
-    let breiten: Vec<f32> = namen
-        .iter()
-        .map(|n| ui.painter().layout_no_wrap(n.clone(), schrift.clone(), TEXT).size().x + 26.0)
-        .collect();
+    let breiten: Vec<f32> =
+        namen.iter().map(|n| ui.painter().layout_no_wrap(n.clone(), schrift.clone(), TEXT).size().x + 26.0).collect();
     let gesamt = Vec2::new(breiten.iter().sum::<f32>() + 8.0, 34.0);
     let (rahmen, _) = ui.allocate_exact_size(gesamt, Sense::hover());
     let p = ui.painter().clone();
@@ -314,7 +313,8 @@ pub fn segmente(ui: &mut egui::Ui, id: egui::Id, namen: &[String], aktuell: usiz
     // Gleitende Markierung. Animiert wird die NUMMER des Knopfs (nicht die Pixel-Position) —
     // so bleibt sie auch beim Vergrößern/Verkleinern des Fensters genau auf ihrem Knopf.
     let n = knoepfe.len().max(1);
-    let stelle = ui.ctx().animate_value_with_time(id.with("stelle"), aktuell.min(n - 1) as f32, 0.2).clamp(0.0, (n - 1) as f32);
+    let stelle =
+        ui.ctx().animate_value_with_time(id.with("stelle"), aktuell.min(n - 1) as f32, 0.2).clamp(0.0, (n - 1) as f32);
     let (unten, oben) = (stelle.floor() as usize, stelle.ceil() as usize);
     let anteil = stelle - stelle.floor();
     let (a, b) = (knoepfe.get(unten).copied().unwrap_or(rahmen), knoepfe.get(oben).copied().unwrap_or(rahmen));
@@ -385,7 +385,10 @@ pub fn reiter(ui: &mut egui::Ui, id: egui::Id, namen: &[&str], aktuell: usize) -
 
     let feld_b = (rahmen.width() - 8.0) / namen.len().max(1) as f32;
     let feld = |i: usize| {
-        Rect::from_min_size(Pos2::new(rahmen.left() + 4.0 + i as f32 * feld_b, rahmen.top() + 4.0), Vec2::new(feld_b, rahmen.height() - 8.0))
+        Rect::from_min_size(
+            Pos2::new(rahmen.left() + 4.0 + i as f32 * feld_b, rahmen.top() + 4.0),
+            Vec2::new(feld_b, rahmen.height() - 8.0),
+        )
     };
     // Animiert wird die Nummer des Reiters, nicht die Pixel-Position → beim Ziehen am
     // Fensterrand bleibt die Markierung genau auf ihrem Reiter
@@ -424,8 +427,17 @@ pub fn knopf(ui: &mut egui::Ui, text: &str, farbe: Color32) -> egui::Response {
     let t = hover_anim(ui.ctx(), antwort.id, antwort.hovered());
     let druck = if antwort.is_pointer_button_down_on() { 0.97 } else { 1.0 };
     let rect = Rect::from_center_size(rect.center(), rect.size() * druck);
-    ui.painter().rect_filled(rect, CornerRadius::same(9), mische(Color32::from_rgb(36, 39, 52), deckkraft(farbe, 0.9), t));
-    ui.painter().rect_stroke(rect, CornerRadius::same(9), Stroke::new(1.0, deckkraft(farbe, 0.3 + 0.7 * t)), StrokeKind::Inside);
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(9),
+        mische(Color32::from_rgb(36, 39, 52), deckkraft(farbe, 0.9), t),
+    );
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(9),
+        Stroke::new(1.0, deckkraft(farbe, 0.3 + 0.7 * t)),
+        StrokeKind::Inside,
+    );
     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(14.0), TEXT);
     antwort.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

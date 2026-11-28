@@ -20,14 +20,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 pub const REPO: &str = "KevinGandler/quiver";
 
 /// Nachricht ans Steuerfenster: "Es gibt ein Update"
-pub const WM_UPDATE: u32 = WM_APP + 4; // +1..+3 benutzt dock.rs schon
+pub const WM_UPDATE: u32 = WM_APP + 4; // +1..+3 benutzt das Dock schon (dock/mod.rs)
 
 /// Eine gefundene neuere Version
 #[derive(Clone)]
 pub struct NeueVersion {
-    pub version: String,          // z. B. "0.14.0"
-    pub link: String,             // Download-Seite
-    pub datei: Option<String>,    // direkter Download-Link zur quiver.exe (für automatisches Update)
+    pub version: String,       // z. B. "0.14.0"
+    pub link: String,          // Download-Seite
+    pub datei: Option<String>, // direkter Download-Link zur quiver.exe (ohne Installer)
+    pub setup: Option<String>, // direkter Download-Link zum Installer QuiverSetup.exe
 }
 
 static GEFUNDEN: Mutex<Option<NeueVersion>> = Mutex::new(None);
@@ -75,7 +76,8 @@ pub fn pruefen(steuer: HWND) {
         if !ist_neuer(&neu.version, env!("CARGO_PKG_VERSION")) {
             return;
         }
-        let schon_gemeldet = GEFUNDEN.lock().ok().and_then(|g| g.as_ref().map(|v| v.version == neu.version)).unwrap_or(false);
+        let schon_gemeldet =
+            GEFUNDEN.lock().ok().and_then(|g| g.as_ref().map(|v| v.version == neu.version)).unwrap_or(false);
         if let Ok(mut g) = GEFUNDEN.lock() {
             *g = Some(neu);
         }
@@ -111,7 +113,8 @@ fn holen(url: &str, max: usize, fortschritt: impl Fn(f32)) -> Option<Vec<u8>> {
         let mut ergebnis = None;
         let verbindung = WinHttpConnect(sitzung, host_w.as_ptr(), 443, 0);
         if !verbindung.is_null() {
-            let anfrage = WinHttpOpenRequest(verbindung, w!("GET"), pfad_w.as_ptr(), null(), null(), null(), WINHTTP_FLAG_SECURE);
+            let anfrage =
+                WinHttpOpenRequest(verbindung, w!("GET"), pfad_w.as_ptr(), null(), null(), null(), WINHTTP_FLAG_SECURE);
             if !anfrage.is_null() {
                 let api = host.starts_with("api.");
                 let (k, kl) = if api { (kopf.as_ptr(), kopf.len() as u32) } else { (null(), 0) };
@@ -196,14 +199,18 @@ fn auswerten(json: &str) -> Option<NeueVersion> {
     let link = wert("html_url").unwrap_or_else(|| format!("https://github.com/{REPO}/releases/latest"));
     // Die angehängte quiver.exe (nur aus UNSEREM Projekt — nie etwas anderes herunterladen)
     let erlaubt = format!("https://github.com/{REPO}/releases/download/").to_lowercase();
-    let datei = json
+    let dateien: Vec<String> = json
         .match_indices("\"browser_download_url\"")
         .filter_map(|(i, _)| {
             let rest = json[i + 22..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
             Some(rest[..rest.find('"')?].to_string())
         })
-        .find(|u| u.to_lowercase().starts_with(&erlaubt) && u.to_lowercase().ends_with(".exe"));
-    Some(NeueVersion { version, link, datei })
+        .filter(|u| u.to_lowercase().starts_with(&erlaubt) && u.to_lowercase().ends_with(".exe"))
+        .collect();
+    let name = |u: &String| u.rsplit('/').next().unwrap_or("").to_lowercase();
+    let setup = dateien.iter().find(|u| name(u).contains("setup")).cloned();
+    let datei = dateien.iter().find(|u| name(u) == "quiver.exe").cloned();
+    Some(NeueVersion { version, link, datei, setup })
 }
 
 /// Ist Version `a` neuer als `b`? ("0.14.0" > "0.13.2", "1.0" > "0.99")
@@ -218,16 +225,95 @@ fn ist_neuer(a: &str, b: &str) -> bool {
 
 // ── Automatisch installieren ───────────────────────────────
 //
-// 1. Neue quiver.exe herunterladen → "quiver.exe.neu" (im selben Ordner)
-// 2. Prüfen, ob es wirklich ein Windows-Programm ist
-// 3. Die laufende quiver.exe in "quiver.exe.alt" umbenennen (das erlaubt Windows auch während
-//    sie läuft) und die neue an ihre Stelle setzen
-// 4. Die NEUE quiver.exe mit "--nach-update" starten: Sie beendet das alte Quiver, räumt
-//    "quiver.exe.alt" weg, startet das Dock und öffnet die Einstellungen wieder.
+// Es gibt zwei Arten, wie Quiver auf dem PC liegt:
+//   • INSTALLIERT (mit QuiverSetup.exe): Im Programmordner liegt auch "unins000.exe".
+//     Update = neuen Installer herunterladen und unsichtbar ausführen. Der beendet Quiver,
+//     tauscht die Dateien und startet Quiver mit "--nach-update" wieder.
+//   • NUR DIE EXE (ältere Versionen / zum Ausprobieren): Liegt irgendwo allein.
+//     Gibt es im Release einen Installer, wird Quiver beim Update gleich richtig installiert
+//     (die alte EXE räumt die neue Version danach weg). Sonst wie früher: EXE austauschen.
+
+/// Wurde Quiver mit dem Installer installiert?
+pub fn ist_installiert() -> bool {
+    std::env::current_exe().ok().and_then(|exe| exe.parent().map(|o| o.join("unins000.exe").exists())).unwrap_or(false)
+}
+
+/// Gibt es irgendwo eine installierte Kopie? (Dann soll z. B. eine Test-Version aus
+/// "target\release" nicht den Autostart oder den Apps-Eintrag auf sich umbiegen.)
+pub fn installierte_kopie_vorhanden() -> bool {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
+    };
+    let pfad: Vec<u16> =
+        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{2E1DD8B0-F4AC-49BD-B785-14E6D43295C3}_is1"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().any(|wurzel| unsafe {
+        let mut schluessel: HKEY = null_mut();
+        let ok = RegOpenKeyExW(wurzel, pfad.as_ptr(), 0, KEY_READ, &mut schluessel) == 0;
+        if ok {
+            RegCloseKey(schluessel);
+        }
+        ok
+    })
+}
+
+/// Liegt Quiver im (geschützten) Programme-Ordner? Dann braucht der Installer Admin-Rechte.
+fn im_programme_ordner() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let exe = exe.display().to_string().to_lowercase();
+    ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"]
+        .iter()
+        .filter_map(|v| std::env::var(v).ok())
+        .any(|ordner| !ordner.is_empty() && exe.starts_with(&ordner.to_lowercase()))
+}
+
+/// Hier merkt sich eine nur-EXE-Version, wo sie lag — die installierte Version löscht sie dann
+fn alte_exe_vermerk() -> std::path::PathBuf {
+    crate::config::config_pfad().with_file_name("alte_exe.txt")
+}
 
 /// Update herunterladen und einsetzen. Blockiert (in einem eigenen Thread aufrufen!).
 /// `fortschritt` bekommt 0.0–1.0 beim Herunterladen.
 pub fn installieren(neu: &NeueVersion, fortschritt: impl Fn(f32)) -> Result<(), String> {
+    let installiert = ist_installiert();
+    if let Some(setup) = &neu.setup {
+        return mit_installer(setup, installiert, fortschritt);
+    }
+    if installiert {
+        return Err("Im Release ist kein Installer angehängt".into());
+    }
+    exe_austauschen(neu, fortschritt)
+}
+
+/// Neuen Installer herunterladen und unsichtbar ausführen
+fn mit_installer(url: &str, installiert: bool, fortschritt: impl Fn(f32)) -> Result<(), String> {
+    let daten = holen(url, 120 * 1024 * 1024, fortschritt).ok_or("Download fehlgeschlagen")?;
+    if daten.len() < 100 * 1024 || !daten.starts_with(b"MZ") {
+        return Err("Der heruntergeladene Installer ist ungültig".into());
+    }
+    let setup = std::env::temp_dir().join("QuiverSetup.exe");
+    std::fs::write(&setup, &daten).map_err(|_| "Installer konnte nicht gespeichert werden")?;
+
+    // Nur-EXE-Version, die jetzt richtig installiert wird: merken, wo sie liegt (zum Aufräumen)
+    if !installiert {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::fs::write(alte_exe_vermerk(), exe.display().to_string());
+        }
+    }
+    // Wie bisher installiert: "nur für mich" bleibt so. Sonst (und beim Umstieg von der reinen
+    // EXE) in den Programme-Ordner — dafür fragt Windows einmal nach Admin-Rechten.
+    let modus = if installiert && !im_programme_ordner() { "/CURRENTUSER" } else { "/ALLUSERS" };
+    std::process::Command::new(&setup)
+        .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", modus])
+        .spawn()
+        .map_err(|_| "Installer startet nicht")?;
+    Ok(())
+}
+
+/// Alter Weg (ohne Installer): quiver.exe direkt austauschen
+fn exe_austauschen(neu: &NeueVersion, fortschritt: impl Fn(f32)) -> Result<(), String> {
     let url = neu.datei.as_ref().ok_or("Im Release ist keine quiver.exe angehängt")?;
     let exe = std::env::current_exe().map_err(|_| "Programmpfad unbekannt")?;
     let neu_datei = exe.with_extension("exe.neu");
@@ -251,6 +337,38 @@ pub fn installieren(neu: &NeueVersion, fortschritt: impl Fn(f32)) -> Result<(), 
     }
     std::process::Command::new(&exe).arg("--nach-update").spawn().map_err(|_| "Neue Version startet nicht")?;
     Ok(())
+}
+
+/// Umstieg: Eine nur-EXE-Version wurde gerade (vom alten Update-Weg) auf diese Version
+/// gebracht. Gibt es einen Installer, installieren wir uns jetzt richtig.
+/// `true` = Installer läuft, dieses Programm soll sich beenden.
+pub fn zum_installer_umsteigen() -> bool {
+    if ist_installiert() {
+        return false;
+    }
+    let Some(neueste) = github_fragen().and_then(|a| auswerten(&a)) else { return false };
+    match &neueste.setup {
+        Some(setup) => mit_installer(setup, false, |_| {}).is_ok(),
+        None => false,
+    }
+}
+
+/// In der installierten Version nach einem Umstieg: die alte, lose quiver.exe wegräumen
+pub fn alte_exe_wegraeumen() {
+    let vermerk = alte_exe_vermerk();
+    let Ok(alt) = std::fs::read_to_string(&vermerk) else { return };
+    let alt = std::path::PathBuf::from(alt.trim());
+    let selbst = std::env::current_exe().ok();
+    if alt.exists() && Some(&alt) != selbst.as_ref() {
+        for _ in 0..30 {
+            if std::fs::remove_file(&alt).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        let _ = std::fs::remove_file(alt.with_extension("exe.alt"));
+    }
+    let _ = std::fs::remove_file(vermerk);
 }
 
 /// Läuft in der NEUEN Version ("--nach-update"): altes Quiver beenden + aufräumen
@@ -309,6 +427,16 @@ mod tests {
         let v = auswerten(j).unwrap();
         assert_eq!(v.version, "0.14.0");
         assert!(v.link.ends_with("v0.14.0"));
-        assert_eq!(v.datei.as_deref(), Some("https://github.com/KevinGandler/quiver/releases/download/v0.14.0/quiver.exe"));
+        assert_eq!(
+            v.datei.as_deref(),
+            Some("https://github.com/KevinGandler/quiver/releases/download/v0.14.0/quiver.exe")
+        );
+        assert_eq!(v.setup, None);
+        let j2 = r#"{"tag_name":"v1.0.0","assets":[
+            {"browser_download_url":"https://github.com/KevinGandler/quiver/releases/download/v1.0.0/quiver.exe"},
+            {"browser_download_url":"https://github.com/KevinGandler/quiver/releases/download/v1.0.0/QuiverSetup.exe"}]}"#;
+        let v2 = auswerten(j2).unwrap();
+        assert!(v2.setup.as_deref().unwrap().ends_with("QuiverSetup.exe"));
+        assert!(v2.datei.as_deref().unwrap().ends_with("/quiver.exe"));
     }
 }

@@ -129,7 +129,13 @@ fn bildschirme_abfragen() -> Vec<Bildschirm> {
         unsafe {
             SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut bereich as *mut RECT as *mut c_void, 0);
         }
-        liste.push(Bildschirm { name: String::new(), arbeit: bereich, ganz: bereich, haupt: true, s: unsafe { GetDpiForSystem() as f32 / 96.0 } });
+        liste.push(Bildschirm {
+            name: String::new(),
+            arbeit: bereich,
+            ganz: bereich,
+            haupt: true,
+            s: unsafe { GetDpiForSystem() as f32 / 96.0 },
+        });
     }
     liste
 }
@@ -177,44 +183,91 @@ pub struct Umfeld {
     hinten: f32, // ... am Ende der Kante (rechts bzw. unten)
 }
 
-/// Wie breit ist die "Spalte", die ein senkrechtes Dock am Rand belegt? (samt Zoom-Platz)
-fn spalte(e: &Einstellungen, s: f32) -> f32 {
+/// Ein anderes Dock, das Platz wegnehmen könnte
+pub struct Nachbar<'a> {
+    pub kante: Kante,
+    pub bildschirm: &'a str,
+    pub e: &'a Einstellungen,
+    pub position: f32,
+    pub anzahl_apps: usize,
+}
+
+/// Wie dick ist der Streifen am Rand, den ein Dock belegt? (Abstand zum Rand + Dock + Zoom-Platz)
+fn streifen(e: &Einstellungen, s: f32) -> f32 {
     let g = e.icon_groesse as f32 * s;
     e.abstand_unten as f32 * s + 2.0 * e.innenabstand as f32 * s + g * e.hover_zoom + LUECKE * s
 }
 
 /// Umfeld für ein Dock an `kante` auf dem Bildschirm `name`.
-/// `alle`: alle eingeschalteten Docks (Kante + Bildschirm + Einstellungen) — nur die auf
-/// demselben Bildschirm nehmen Platz weg.
-pub fn umfeld(kante: Kante, name: &str, alle: &[(Kante, &str, &Einstellungen)]) -> Umfeld {
+///
+/// Ein waagrechtes Dock (oben/unten) muss einem senkrechten Dock (links/rechts) nur dann
+/// ausweichen, wenn sich die beiden WIRKLICH in die Quere kommen — also das senkrechte Dock
+/// bis in den Streifen oben/unten reicht. Ein Dock, das links in der Mitte sitzt oder weit
+/// in den Bildschirm geschoben ist, lässt das obere Dock in Ruhe.
+pub fn umfeld(
+    kante: Kante,
+    name: &str,
+    e: &Einstellungen,
+    position: f32,
+    anzahl_apps: usize,
+    alle: &[Nachbar],
+) -> Umfeld {
     let liste = bildschirme();
     let schirm = aufloesen(&liste, name);
     let s = schirm.s;
+    let b = schirm.arbeit;
     let (mut vorne, mut hinten) = (0.0f32, 0.0f32);
     if kante.waagrecht() {
-        for (k, n, e) in alle {
-            if aufloesen(&liste, n).name != schirm.name {
+        // Unser Band quer zur Kante (Bildschirm-Koordinaten, nur die Höhe zählt): vom
+        // eingestellten Abstand bis zum Ende des Docks samt Zoom — der leere Raum zwischen
+        // Rand und Dock zählt nicht, dort darf ein anderes Dock ruhig sitzen
+        let (von, bis) = (e.abstand_unten as f32 * s, streifen(e, s));
+        let (oben, unten) = match kante {
+            Kante::Oben => (b.top as f32 + von, b.top as f32 + bis),
+            _ => (b.bottom as f32 - bis, b.bottom as f32 - von),
+        };
+        let frei = Umfeld { bereich: b, s, vorne: 0.0, hinten: 0.0 };
+        // Wo möchte unser Dock sitzen? (Mitte entlang der Kante, ohne auszuweichen) — danach
+        // entscheidet sich, auf welcher Seite es an einem Hindernis vorbeigeht
+        let (wunsch_mitte, _) = mitte_und_abstand(kante, position, e, anzahl_apps, &frei);
+        let wunsch_mitte = b.left as f32 + wunsch_mitte;
+        for n in alle {
+            if n.kante.waagrecht() || aufloesen(&liste, n.bildschirm).name != schirm.name {
                 continue;
             }
-            match k {
-                Kante::Links => vorne = vorne.max(spalte(e, s)),
-                Kante::Rechts => hinten = hinten.max(spalte(e, s)),
-                _ => {}
+            // Wo sitzt das senkrechte Dock? (Es selbst weicht niemandem aus → keine Schleife)
+            let r = rechteck(n.kante, n.position, n.e, n.anzahl_apps, &frei).vergroessert(LUECKE * s / 2.0);
+            if r.y >= unten || r.y + r.h <= oben {
+                continue; // reicht nicht bis zu uns
+            }
+            // Liegt das Hindernis links von unserer Wunsch-Mitte, bleiben wir rechts davon — und umgekehrt
+            if r.x + r.b / 2.0 < wunsch_mitte {
+                vorne = vorne.max(r.x + r.b - b.left as f32 + LUECKE * s / 2.0);
+            } else {
+                hinten = hinten.max(b.right as f32 - r.x + LUECKE * s / 2.0);
             }
         }
     }
-    Umfeld { bereich: schirm.arbeit, s, vorne, hinten }
+    Umfeld { bereich: b, s, vorne, hinten }
 }
 
 /// Umfeld für Dock Nummer `i` aus der Config
 pub fn umfeld_aus_config(config: &Config, i: usize) -> Umfeld {
-    let alle: Vec<(Kante, &str, &Einstellungen)> = config
+    let alle: Vec<Nachbar> = config
         .docks
         .iter()
-        .filter(|d| d.aktiv)
-        .map(|d| (d.kante, d.bildschirm.as_str(), &d.einstellungen))
+        .enumerate()
+        .filter(|(j, d)| d.aktiv && *j != i)
+        .map(|(_, d)| Nachbar {
+            kante: d.kante,
+            bildschirm: &d.bildschirm,
+            e: &d.einstellungen,
+            position: d.position,
+            anzahl_apps: d.apps.len(),
+        })
         .collect();
-    umfeld(config.docks[i].kante, &config.docks[i].bildschirm, &alle)
+    let d = &config.docks[i];
+    umfeld(d.kante, &d.bildschirm, &d.einstellungen, d.position, d.apps.len(), &alle)
 }
 
 /// Anfang und Ende der nutzbaren Strecke entlang der Kante + Bildschirmgröße quer dazu
@@ -244,9 +297,11 @@ fn zoom_breite(e: &Einstellungen) -> f32 {
 
 /// Tatsächliche Icon-Größe in Pixeln: wie eingestellt — oder kleiner, wenn sonst nicht alle
 /// Icons auf den Bildschirm passen würden (aber nie kleiner als MIN_ICON).
+/// Wichtig: Andere Docks zählen hier NICHT — ein Dock wird nie kleiner, nur weil ein anderes
+/// in die Nähe kommt (sonst schrumpft es beim Herumschieben).
 pub fn icon_px(kante: Kante, e: &Einstellungen, anzahl_apps: usize, u: &Umfeld) -> f32 {
     let s = u.s;
-    let (anfang, ende, _) = bahn(kante, u);
+    let (anfang, ende) = bahn_voll(kante, u);
     let (a, i) = (e.icon_abstand as f32 * s, e.innenabstand as f32 * s);
     let n = anzahl_apps.max(1) as f32;
     let passt = ((ende - anfang) - 2.0 * i - (n - 1.0) * a) / (n + zoom_breite(e));
@@ -256,7 +311,7 @@ pub fn icon_px(kante: Kante, e: &Einstellungen, anzahl_apps: usize, u: &Umfeld) 
 /// Wie viele Icons passen höchstens in dieses Dock? (bei kleinster Icon-Größe)
 pub fn max_icons(kante: Kante, e: &Einstellungen, u: &Umfeld) -> usize {
     let s = u.s;
-    let (anfang, ende, _) = bahn(kante, u);
+    let (anfang, ende) = bahn_voll(kante, u);
     let (a, i, g) = (e.icon_abstand as f32 * s, e.innenabstand as f32 * s, MIN_ICON * s);
     let platz = (ende - anfang) - 2.0 * i + a - zoom_breite(e) * g;
     ((platz / (g + a)).floor() as usize).max(1)

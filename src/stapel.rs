@@ -22,9 +22,8 @@ use std::ptr::{null, null_mut};
 use windows_sys::w;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
-    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
-    HBITMAP, HDC, HGDIOBJ,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, AC_SRC_ALPHA,
+    AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
@@ -51,8 +50,8 @@ struct Stapel {
     ordner: PathBuf,
     breite: i32,
     hoehe: i32,
-    ziel: (i32, i32),      // Endposition
-    richtung: (f32, f32),  // von wo es reingleitet
+    ziel: (i32, i32),     // Endposition
+    richtung: (f32, f32), // von wo es reingleitet
     s: f32,
     schild: Farbe,
     akzent: Farbe,
@@ -168,7 +167,8 @@ pub fn zeigen(stil: &Stil, anker: Rechteck, kante: Kante, ordner: &str) -> Optio
         .enumerate()
         .map(|(i, pfad)| {
             let (sp, re) = ((i % spalten) as f32, (i / spalten) as f32);
-            let rect = Rechteck { x: raster_x + sp * zelle_b, y: rand + titel_h + re * zelle_h, b: zelle_b, h: zelle_h };
+            let rect =
+                Rechteck { x: raster_x + sp * zelle_b, y: rand + titel_h + re * zelle_h, b: zelle_b, h: zelle_h };
             let icon = icon_fuer(&alte, &pfad, icon_px as i32);
             let text = kurzer_text(&anzeigename(&pfad), 12.0 * s, 400, (zelle_b - 10.0 * s) as i32);
             Zelle { pfad, icon, text, rect }
@@ -176,11 +176,16 @@ pub fn zeigen(stil: &Stil, anker: Rechteck, kante: Kante, ordner: &str) -> Optio
         .collect();
     drop(alte);
     ICON_SPEICHER.with(|sp| {
-        *sp.borrow_mut() = Some((ordner.clone(), icon_px as i32, zellen.iter().map(|z| (z.pfad.clone(), z.icon.clone())).collect()));
+        *sp.borrow_mut() =
+            Some((ordner.clone(), icon_px as i32, zellen.iter().map(|z| (z.pfad.clone(), z.icon.clone())).collect()));
     });
-    let ordner_name = ordner.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| ordner.to_string_lossy().to_string());
+    let ordner_name = ordner
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| ordner.to_string_lossy().to_string());
     let titel = kurzer_text(&ordner_name, 14.0 * s, 600, breite - (2.0 * rand + 12.0 * s) as i32);
-    let fuss_wort = if gesamt > n { format!("Alle {gesamt} im Explorer öffnen") } else { "Im Explorer öffnen".to_string() };
+    let fuss_wort =
+        if gesamt > n { format!("Alle {gesamt} im Explorer öffnen") } else { "Im Explorer öffnen".to_string() };
     let fuss_text = schrift::maske(&fuss_wort, 13.0 * s, 400);
     let fuss = Rechteck { x: rand, y: hoehe as f32 - rand - fuss_h, b: breite as f32 - 2.0 * rand, h: fuss_h };
 
@@ -297,17 +302,15 @@ pub fn zeigen(stil: &Stil, anker: Rechteck, kante: Kante, ordner: &str) -> Optio
             DispatchMessageW(&nachricht);
         }
 
-        STAPEL
-            .with(|m| m.borrow_mut().take())
-            .and_then(|m| {
-                ReleaseCapture();
-                KillTimer(m.fenster, TIMER_EINBLENDEN);
-                DestroyWindow(m.fenster);
-                SelectObject(m.dc, m.altes);
-                DeleteObject(m.bild);
-                DeleteDC(m.dc);
-                m.ergebnis.flatten()
-            })
+        STAPEL.with(|m| m.borrow_mut().take()).and_then(|m| {
+            ReleaseCapture();
+            KillTimer(m.fenster, TIMER_EINBLENDEN);
+            DestroyWindow(m.fenster);
+            SelectObject(m.dc, m.altes);
+            DeleteObject(m.bild);
+            DeleteDC(m.dc);
+            m.ergebnis.flatten()
+        })
     }
 }
 
@@ -342,7 +345,12 @@ fn malen(m: &mut Stapel) {
         for z in &m.zellen {
             if let Some(icon) = &z.icon {
                 let g = (48.0 * s).round();
-                let r = Rechteck { x: (z.rect.x + (z.rect.b - g) / 2.0).round(), y: (z.rect.y + 10.0 * s).round(), b: g, h: g };
+                let r = Rechteck {
+                    x: (z.rect.x + (z.rect.b - g) / 2.0).round(),
+                    y: (z.rect.y + 10.0 * s).round(),
+                    b: g,
+                    h: g,
+                };
                 l.icon(icon, r, 1.0);
             }
         }
@@ -351,7 +359,15 @@ fn malen(m: &mut Stapel) {
     // Texte
     let farbe = [m.schrift.r as u32, m.schrift.g as u32, m.schrift.b as u32];
     let rand = 10.0 * s;
-    m.titel.malen(pixel, m.breite, m.hoehe, (rand + 8.0 * s) as i32, (rand + (30.0 * s - m.titel.hoehe as f32) / 2.0) as i32, farbe, 1.0);
+    m.titel.malen(
+        pixel,
+        m.breite,
+        m.hoehe,
+        (rand + 8.0 * s) as i32,
+        (rand + (30.0 * s - m.titel.hoehe as f32) / 2.0) as i32,
+        farbe,
+        1.0,
+    );
     for z in &m.zellen {
         let x = (z.rect.x + (z.rect.b - z.text.breite as f32) / 2.0).round() as i32;
         let y = (z.rect.y + 64.0 * s).round() as i32;

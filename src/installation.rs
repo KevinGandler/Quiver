@@ -25,6 +25,19 @@ fn breit(text: &str) -> Vec<u16> {
 
 /// Quiver als installierte App eintragen (bei jedem Start — so stimmen Pfad und Version immer)
 pub fn registrieren() {
+    // Mit dem Installer installiert? Dann kümmert der sich um den Apps-Eintrag. Unseren eigenen
+    // (von früher) entfernen, sonst stünde Quiver doppelt in der Liste.
+    if crate::update::ist_installiert() {
+        unsafe {
+            RegDeleteTreeW(HKEY_CURRENT_USER, SCHLUESSEL);
+        }
+        return;
+    }
+    // Eine Test-Version (z. B. aus target\release), während Quiver richtig installiert ist →
+    // den Eintrag nicht auf die Test-Version umbiegen
+    if crate::update::installierte_kopie_vorhanden() {
+        return;
+    }
     let Ok(exe) = std::env::current_exe() else { return };
     let ordner = exe.parent().map(|o| o.display().to_string()).unwrap_or_default();
     let exe = exe.display().to_string();
@@ -108,6 +121,11 @@ pub fn deinstallieren() {
             let _ = befehl.spawn();
         }
 
-        MessageBoxW(null_mut(), w!("Quiver wurde entfernt. Danke fürs Ausprobieren!"), w!("Quiver"), MB_OK | MB_ICONINFORMATION);
+        MessageBoxW(
+            null_mut(),
+            w!("Quiver wurde entfernt. Danke fürs Ausprobieren!"),
+            w!("Quiver"),
+            MB_OK | MB_ICONINFORMATION,
+        );
     }
 }

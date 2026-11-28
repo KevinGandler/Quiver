@@ -66,7 +66,8 @@ struct Ziel {
     gezogen: RefCell<Vec<Gezogen>>,
 }
 
-static FUNKTIONEN: Funktionen = Funktionen { query_interface, add_ref, release, drag_enter, drag_over, drag_leave, drop: fallen };
+static FUNKTIONEN: Funktionen =
+    Funktionen { query_interface, add_ref, release, drag_enter, drag_over, drag_leave, drop: fallen };
 
 const IID_IUNKNOWN: GUID = GUID::from_u128(0x00000000_0000_0000_C000_000000000046);
 const IID_IDROPTARGET: GUID = GUID::from_u128(0x00000122_0000_0000_C000_000000000046);
@@ -98,7 +99,13 @@ unsafe extern "system" fn release(ziel: *mut Ziel) -> u32 {
     rest
 }
 
-unsafe extern "system" fn drag_enter(ziel: *mut Ziel, daten: *mut c_void, _tasten: u32, pt: Punkt, effekt: *mut u32) -> i32 {
+unsafe extern "system" fn drag_enter(
+    ziel: *mut Ziel,
+    daten: *mut c_void,
+    _tasten: u32,
+    pt: Punkt,
+    effekt: *mut u32,
+) -> i32 {
     let gezogen = auslesen(daten);
     let erlaubt = *effekt;
     *effekt = if !gezogen.is_empty() && dock::ablage_betreten((*ziel).fenster, gezogen.clone()) {
@@ -111,7 +118,11 @@ unsafe extern "system" fn drag_enter(ziel: *mut Ziel, daten: *mut c_void, _taste
 }
 
 unsafe extern "system" fn drag_over(ziel: *mut Ziel, _tasten: u32, pt: Punkt, effekt: *mut u32) -> i32 {
-    *effekt = if (*ziel).gezogen.borrow().is_empty() { EFFEKT_KEINER } else { dock::ablage_ueber((*ziel).fenster, pt.x, pt.y, *effekt) };
+    *effekt = if (*ziel).gezogen.borrow().is_empty() {
+        EFFEKT_KEINER
+    } else {
+        dock::ablage_ueber((*ziel).fenster, pt.x, pt.y, *effekt)
+    };
     0
 }
 
@@ -121,15 +132,27 @@ unsafe extern "system" fn drag_leave(ziel: *mut Ziel) -> i32 {
     0
 }
 
-unsafe extern "system" fn fallen(ziel: *mut Ziel, _daten: *mut c_void, _tasten: u32, pt: Punkt, effekt: *mut u32) -> i32 {
+unsafe extern "system" fn fallen(
+    ziel: *mut Ziel,
+    _daten: *mut c_void,
+    _tasten: u32,
+    pt: Punkt,
+    effekt: *mut u32,
+) -> i32 {
     let gezogen = std::mem::take(&mut *(*ziel).gezogen.borrow_mut());
-    *effekt = if gezogen.is_empty() { EFFEKT_KEINER } else { dock::ablage_fallen((*ziel).fenster, pt.x, pt.y, *effekt) };
+    *effekt =
+        if gezogen.is_empty() { EFFEKT_KEINER } else { dock::ablage_fallen((*ziel).fenster, pt.x, pt.y, *effekt) };
     0
 }
 
 /// Ein Dock-Fenster für Drag & Drop anmelden. `false` = hat nicht geklappt (dann alte Methode).
 pub fn anmelden(fenster: HWND) -> bool {
-    let ziel = Box::into_raw(Box::new(Ziel { funktionen: &FUNKTIONEN, zaehler: AtomicU32::new(1), fenster, gezogen: RefCell::new(Vec::new()) }));
+    let ziel = Box::into_raw(Box::new(Ziel {
+        funktionen: &FUNKTIONEN,
+        zaehler: AtomicU32::new(1),
+        fenster,
+        gezogen: RefCell::new(Vec::new()),
+    }));
     let ok = unsafe { RegisterDragDrop(fenster, ziel as *mut c_void) } >= 0;
     unsafe {
         release(ziel); // Windows hält jetzt selbst eine Referenz (oder es hat nicht geklappt → weg)
@@ -249,16 +272,15 @@ unsafe fn shell_eintrag_pfad(ganz: *const ITEMIDLIST) -> Option<String> {
     let analyse = name_von(ganz, SIGDN_DESKTOPABSOLUTEPARSING);
     let ziel = eigenschaft(ganz, &LINK_ZIEL);
     let kennung = eigenschaft(ganz, &APP_KENNUNG);
-    protokoll(&format!(
-        "Shell: datei={datei:?} analyse={analyse:?} ziel={ziel:?} kennung={kennung:?}"
-    ));
+    protokoll(&format!("Shell: datei={datei:?} analyse={analyse:?} ziel={ziel:?} kennung={kennung:?}"));
 
     if let Some(d) = datei.filter(|d| Path::new(d).exists()) {
         return Some(d);
     }
     // Echte EXE — außer sie liegt in einem Versions-Ordner (z. B. ...\app-1.2.3\) und es gibt
     // eine App-Kennung: Dann lieber die Kennung, die überlebt auch Updates der App.
-    if let Some(z) = ziel.filter(|z| Path::new(z).is_file() && !(crate::icons::ist_versioniert(z) && kennung.is_some())) {
+    if let Some(z) = ziel.filter(|z| Path::new(z).is_file() && !(crate::icons::ist_versioniert(z) && kennung.is_some()))
+    {
         return Some(z);
     }
     if let Some(n) = analyse.as_deref().and_then(startmenue_pfad) {
@@ -284,15 +306,10 @@ struct Schluessel {
     nummer: u32,
 }
 /// System.Link.TargetParsingPath – wohin zeigt der Eintrag (z. B. C:\…\chrome.exe)
-const LINK_ZIEL: Schluessel = Schluessel {
-    gruppe: GUID::from_u128(0xB9B4B3FC_2B51_4A42_B5D8_324146AFCF25),
-    nummer: 2,
-};
+const LINK_ZIEL: Schluessel = Schluessel { gruppe: GUID::from_u128(0xB9B4B3FC_2B51_4A42_B5D8_324146AFCF25), nummer: 2 };
 /// System.AppUserModel.ID – die App-Kennung (bei Store-Apps z. B. Microsoft.WindowsCalculator_…!App)
-const APP_KENNUNG: Schluessel = Schluessel {
-    gruppe: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3),
-    nummer: 5,
-};
+const APP_KENNUNG: Schluessel =
+    Schluessel { gruppe: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), nummer: 5 };
 
 /// Liest eine Text-Eigenschaft eines Shell-Eintrags (über IShellItem2::GetString)
 unsafe fn eigenschaft(eintrag: *const ITEMIDLIST, schluessel: &Schluessel) -> Option<String> {
@@ -418,7 +435,8 @@ pub fn ziehen_starten(fenster: HWND, pfad: &str, bild: Option<&crate::icons::Ico
     const IID_IDATAOBJECT: GUID = GUID::from_u128(0x0000010E_0000_0000_C000_000000000046);
     const BHID_DATAOBJECT: GUID = GUID::from_u128(0xB8C0BD9F_ED24_455C_83E6_D5390C4FE8C4);
     type Release = unsafe extern "system" fn(*mut c_void) -> u32;
-    type BindToHandler = unsafe extern "system" fn(*mut c_void, *mut c_void, *const GUID, *const GUID, *mut *mut c_void) -> i32;
+    type BindToHandler =
+        unsafe extern "system" fn(*mut c_void, *mut c_void, *const GUID, *const GUID, *mut *mut c_void) -> i32;
 
     unsafe {
         // 1) Pfad → Shell-Adresse → Shell-Eintrag → "Datenobjekt" (das, was beim Ziehen übergeben wird)
@@ -475,7 +493,9 @@ pub fn ziehen_starten(fenster: HWND, pfad: &str, bild: Option<&crate::icons::Ico
 /// Gibt Windows unser Icon als Bild, das beim Ziehen unter der Maus angezeigt wird
 unsafe fn ziehbild_setzen(daten: *mut c_void, icon: &crate::icons::Icon) {
     use windows_sys::Win32::Foundation::{POINT, SIZE};
-    use windows_sys::Win32::Graphics::Gdi::{CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS};
+    use windows_sys::Win32::Graphics::Gdi::{
+        CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    };
     use windows_sys::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     const CLSID_DRAGDROPHELPER: GUID = GUID::from_u128(0x4657278A_411B_11D2_839A_00C04FD918D0);
     const IID_IDRAGSOURCEHELPER: GUID = GUID::from_u128(0xDE5BF786_477A_11D2_839D_00C04FD918D0);
@@ -490,7 +510,10 @@ unsafe fn ziehbild_setzen(daten: *mut c_void, icon: &crate::icons::Icon) {
     type Release = unsafe extern "system" fn(*mut c_void) -> u32;
 
     let mut helfer: *mut c_void = null_mut();
-    if CoCreateInstance(&CLSID_DRAGDROPHELPER, null_mut(), CLSCTX_INPROC_SERVER, &IID_IDRAGSOURCEHELPER, &mut helfer) < 0 || helfer.is_null() {
+    if CoCreateInstance(&CLSID_DRAGDROPHELPER, null_mut(), CLSCTX_INPROC_SERVER, &IID_IDRAGSOURCEHELPER, &mut helfer)
+        < 0
+        || helfer.is_null()
+    {
         return;
     }
     let mut info: BITMAPINFO = std::mem::zeroed();

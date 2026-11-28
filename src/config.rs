@@ -82,7 +82,7 @@ pub struct Einstellungen {
     pub abstand_unten: i32, // Abstand zur Bildschirmkante (bzw. Taskleiste)
     pub ecken_radius: f32,
     pub hover_zoom: f32,
-    pub welle: bool, // Nachbar-Icons wachsen beim Drüberfahren mit (wie beim Mac)
+    pub welle: bool,        // Nachbar-Icons wachsen beim Drüberfahren mit (wie beim Mac)
     pub laeuft_punkt: bool, // Punkt unter Apps, die gerade laufen
     pub namen_zeigen: bool, // Namensschild beim Drüberfahren
     pub hintergrund: [u8; 4],
@@ -130,10 +130,10 @@ pub struct DockConfig {
     #[serde(default = "mitte")]
     pub position: f32,
     /// Fixiert = kann nicht mit der Maus verschoben werden
-    #[serde(default)]
+    #[serde(default = "wahr")]
     pub fixiert: bool,
     /// Nur Desktop = liegt hinter allen Fenstern (überdeckt nie ein Programm)
-    #[serde(default)]
+    #[serde(default = "wahr")]
     pub nur_desktop: bool,
     /// Automatisch ausblenden = fährt an den Rand weg, sobald die Maus woanders ist
     #[serde(default)]
@@ -277,8 +277,8 @@ pub fn lade() -> Config {
             kante: Kante::Unten,
             aktiv: true,
             position: 0.5,
-            fixiert: false,
-            nur_desktop: false,
+            fixiert: true,
+            nur_desktop: true,
             auto_ausblenden: false,
             bildschirm: String::new(),
             einstellungen,
@@ -362,8 +362,8 @@ fn standard() -> Config {
             kante: Kante::Unten,
             aktiv: true,
             position: 0.5,
-            fixiert: false,
-            nur_desktop: false,
+            fixiert: true,
+            nur_desktop: true,
             auto_ausblenden: false,
             bildschirm: String::new(),
             einstellungen: Einstellungen::default(),

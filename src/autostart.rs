@@ -86,7 +86,9 @@ fn eintragen() -> bool {
     };
     // In Anführungszeichen (falls Leerzeichen im Pfad sind)
     let text: Vec<u16> = format!("\"{}\"", exe.display()).encode_utf16().chain(std::iter::once(0)).collect();
-    let ok = unsafe { RegSetValueExW(schluessel, NAME, 0, REG_SZ, text.as_ptr() as *const u8, (text.len() * 2) as u32) == 0 };
+    let ok = unsafe {
+        RegSetValueExW(schluessel, NAME, 0, REG_SZ, text.as_ptr() as *const u8, (text.len() * 2) as u32) == 0
+    };
     unsafe {
         RegCloseKey(schluessel);
     }
@@ -107,6 +109,10 @@ pub fn setzen(an: bool) -> bool {
 /// Beim Start: Pfad aktuell halten (falls quiver.exe verschoben wurde) und sicherstellen, dass
 /// Quiver in der Autostart-Liste auftaucht. Neu eingetragen ist es erst mal AUS.
 pub fn beim_start() {
+    // Test-Version, während Quiver richtig installiert ist → Autostart nicht auf sie umbiegen
+    if !crate::update::ist_installiert() && crate::update::installierte_kopie_vorhanden() {
+        return;
+    }
     if eingetragen() {
         eintragen(); // Pfad auffrischen — an/aus bleibt, wie es war
     } else {

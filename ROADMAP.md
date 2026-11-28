@@ -27,6 +27,7 @@
 - [x] 0.19.1 Einstellungsfenster: Größe frei ziehbar, Maximieren (auch per Doppelklick), responsive
 - [x] 0.19.2 Updates mit einem Klick automatisch installieren (Download, EXE tauschen, Neustart)
 - [x] 0.19.3 Ziehen: keine schrumpfenden Icons, kein Flackern beim Umsortieren; Reiter beim Größenändern; Absturz-Schutz
+- [x] 0.20 (in Arbeit) Richtiger Installer (Inno Setup): Programme-Ordner oder nur für mich, eigener Pfad, Startmenü, Uninstaller; Updates über den Installer; Umstieg von der reinen EXE
 
 ## Als Nächstes
 

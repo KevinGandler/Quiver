@@ -14,17 +14,15 @@ use std::ptr::{null, null_mut};
 use windows_sys::w;
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT, SIZE};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, GdiFlush, GetDC,
-    GetTextExtentPoint32W, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TextOutW,
-    AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, TRANSPARENT,
+    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, GdiFlush, GetDC, GetTextExtentPoint32W,
+    ReleaseDC, SelectObject, SetBkMode, SetTextColor, TextOutW, AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, RegisterClassW, SetWindowPos, ShowWindow, UpdateLayeredWindow,
-    HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
-    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_POPUP,
+    CreateWindowExW, DefWindowProcW, RegisterClassW, SetWindowPos, ShowWindow, UpdateLayeredWindow, HWND_TOPMOST,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 /// Das fertig gemalte Schild im Speicher
@@ -76,13 +74,25 @@ impl Tipp {
                 null(),
             )
         };
-        Tipp { fenster, text: String::new(), stil_kennung: [0; 12], bild: None, anker: Rechteck::default(), kante: Kante::Unten, sichtbar: false, deck: Feder::neu(0.0) }
+        Tipp {
+            fenster,
+            text: String::new(),
+            stil_kennung: [0; 12],
+            bild: None,
+            anker: Rechteck::default(),
+            kante: Kante::Unten,
+            sichtbar: false,
+            deck: Feder::neu(0.0),
+        }
     }
 
     /// Schild für `text` an einem Icon zeigen — in den Farben des Docks.
     pub fn zeige(&mut self, text: &str, anker: Rechteck, kante: Kante, s: f32, stil: &Stil) {
         let f = |c: &Farbe| [c.r, c.g, c.b];
-        let kennung: [u8; 12] = [f(&stil.schild), f(&stil.akzent), f(&stil.schrift), [stil.schild.a, stil.akzent.a, 0]].concat().try_into().unwrap();
+        let kennung: [u8; 12] = [f(&stil.schild), f(&stil.akzent), f(&stil.schrift), [stil.schild.a, stil.akzent.a, 0]]
+            .concat()
+            .try_into()
+            .unwrap();
         if self.text != text || self.bild.is_none() || self.stil_kennung != kennung {
             self.text = text.to_string();
             self.stil_kennung = kennung;
@@ -149,7 +159,17 @@ impl Tipp {
                 SourceConstantAlpha: (self.deck.wert.clamp(0.0, 1.0) * 255.0) as u8,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
-            UpdateLayeredWindow(self.fenster, bildschirm, &position, &groesse, bild.dc, &quelle, 0, &mischung, ULW_ALPHA);
+            UpdateLayeredWindow(
+                self.fenster,
+                bildschirm,
+                &position,
+                &groesse,
+                bild.dc,
+                &quelle,
+                0,
+                &mischung,
+                ULW_ALPHA,
+            );
             ReleaseDC(null_mut(), bildschirm);
         }
         bewegt
@@ -168,7 +188,22 @@ impl Tipp {
             ReleaseDC(null_mut(), bildschirm);
 
             // Schrift: Segoe UI (die Windows-Systemschrift), halbfett
-            let schrift = CreateFontW(-(13.5 * s).round() as i32, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY as u32, 0, w!("Segoe UI"));
+            let schrift = CreateFontW(
+                -(13.5 * s).round() as i32,
+                0,
+                0,
+                0,
+                600,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                ANTIALIASED_QUALITY as u32,
+                0,
+                w!("Segoe UI"),
+            );
             let alte_schrift = SelectObject(dc, schrift);
 
             // Textgröße messen → Schildgröße
@@ -233,7 +268,10 @@ impl Tipp {
                 let rest = 255 - a;
                 let mische = |kanal: usize, unten: u32| (schrift_farbe[kanal] * a / 255 + unten * rest / 255).min(255);
                 let alpha = (a + ((*p >> 24) & 255) * rest / 255).min(255);
-                *p = alpha << 24 | mische(0, (*p >> 16) & 255) << 16 | mische(1, (*p >> 8) & 255) << 8 | mische(2, *p & 255);
+                *p = alpha << 24
+                    | mische(0, (*p >> 16) & 255) << 16
+                    | mische(1, (*p >> 8) & 255) << 8
+                    | mische(2, *p & 255);
             }
 
             SelectObject(dc, alte_schrift);

@@ -2,33 +2,39 @@
 // damit du Fehlermeldungen siehst).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-// Unsere eigenen Dateien ("Module") bekannt machen
-mod ablage;
-mod anim;
-mod autostart;
-mod config;
-mod dock;
-mod einstellungen;
-mod icons;
-mod installation;
-mod lage;
-mod logo;
+// Unsere eigenen Dateien ("Module") bekannt machen — grob nach Aufgabe sortiert:
+
+// Das Dock selbst
+mod anim; // Federn für alle Animationen
+mod dock; // Fenster, Maus, Malen, Menüs (Ordner dock/)
+mod lage; // Wo sitzt ein Dock? Bildschirme, Position, Größe
 mod menue;
-mod laufend;
-mod oberflaeche;
-mod render;
-mod schrift;
-mod stapel;
-mod tipp;
-mod tray;
-mod update;
+mod render; // Software-Maler (Pixel, Formen, Icons)
+mod schrift; // Text malen
+mod stapel; // Ordner-Stapel (Inhalt neben dem Icon aufklappen)
+mod tipp; // Namensschild über einem Icon // dunkle Rechtsklick-Menüs
+
+// Apps & Icons
+mod ablage;
+mod icons; // Icons holen, verkleinern, zwischenspeichern
+mod laufend; // Läuft eine App gerade? (Fenster, Steam) // Drag & Drop mit Windows (Explorer, Desktop)
+
+// Einstellungen & Daten
+mod config; // config.toml lesen/schreiben
+mod einstellungen; // Einstellungsfenster (Ordner einstellungen/)
+mod logo;
+mod oberflaeche; // Bausteine fürs Einstellungsfenster (Farben, Regler ...) // das Quiver-Logo
+
+// Windows-Anbindung
+mod autostart; // Autostart an/aus
+mod installation; // Eintrag in "Apps & Features", Deinstallieren
+mod tray; // Symbol neben der Uhr
+mod update; // nach Updates schauen und installieren
 
 use std::ptr::null_mut;
-use windows_sys::Win32::System::Ole::OleInitialize;
-use windows_sys::Win32::UI::HiDpi::{
-    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-};
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
+use windows_sys::Win32::System::Ole::OleInitialize;
+use windows_sys::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, WM_QUIT,
 };
@@ -42,6 +48,11 @@ fn main() {
     let argumente: Vec<String> = std::env::args().collect();
     if argumente.iter().any(|a| a == "--einstellungen") {
         einstellungen::starte();
+        return;
+    }
+    // "--autostart an|aus": kommt vom Installer (Häkchen "Mit Windows starten")
+    if let Some(i) = argumente.iter().position(|a| a == "--autostart") {
+        autostart::setzen(argumente.get(i + 1).map(String::as_str) == Some("an"));
         return;
     }
     // "--deinstallieren": kommt aus den Windows-Einstellungen (Apps → Deinstallieren)
@@ -62,6 +73,11 @@ fn main() {
     let nach_update = argumente.iter().any(|a| a == "--nach-update");
     if nach_update {
         update::nach_update_aufraeumen();
+        // Noch die alte Art (nur die EXE)? Dann jetzt einmalig richtig installieren
+        if update::zum_installer_umsteigen() {
+            return; // der Installer übernimmt und startet danach die installierte Version
+        }
+        update::alte_exe_wegraeumen();
     } else {
         update::reste_wegraeumen();
     }
@@ -133,14 +149,8 @@ fn absturz_protokoll_einrichten() {
     let vorher = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let datei = config::config_pfad().with_file_name("absturz.log");
-        let zeit = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let text = format!(
-            "[{zeit}] Quiver {} ist abgestürzt: {info}\n",
-            env!("CARGO_PKG_VERSION")
-        );
+        let zeit = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let text = format!("[{zeit}] Quiver {} ist abgestürzt: {info}\n", env!("CARGO_PKG_VERSION"));
         if let Some(ordner) = datei.parent() {
             let _ = std::fs::create_dir_all(ordner);
         }

@@ -17,12 +17,13 @@ use std::ptr::{null, null_mut};
 use windows_sys::w;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
-    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
-    HBITMAP, HDC, HGDIOBJ,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, AC_SRC_ALPHA,
+    AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetCapture, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// Ein Eintrag, fertig vorbereitet zum Malen
@@ -219,11 +220,17 @@ fn malen(m: &mut Menue) {
             let innen = 6.0 * s;
             if z.nummer == 0 {
                 // Trennlinie
-                let linie = Rechteck { x: innen + 8.0 * s, y: z.oben + z.hoehe / 2.0 - 0.5 * s, b: m.breite as f32 - 2.0 * (innen + 8.0 * s), h: (1.0 * s).max(1.0) };
+                let linie = Rechteck {
+                    x: innen + 8.0 * s,
+                    y: z.oben + z.hoehe / 2.0 - 0.5 * s,
+                    b: m.breite as f32 - 2.0 * (innen + 8.0 * s),
+                    h: (1.0 * s).max(1.0),
+                };
                 l.kachel(linie, 0.0, Farbe { a: 45, ..m.stil_schrift }, 1.0);
             } else if m.hover == Some(i) {
                 // Hover: abgerundete Fläche in der Akzentfarbe
-                let flaeche = Rechteck { x: innen, y: z.oben + 1.0 * s, b: m.breite as f32 - 2.0 * innen, h: z.hoehe - 2.0 * s };
+                let flaeche =
+                    Rechteck { x: innen, y: z.oben + 1.0 * s, b: m.breite as f32 - 2.0 * innen, h: z.hoehe - 2.0 * s };
                 l.kachel(flaeche, 7.0 * s, Farbe { a: 55, ..m.stil_akzent }, 1.0);
             }
         }

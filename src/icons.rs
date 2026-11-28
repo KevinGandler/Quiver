@@ -5,23 +5,20 @@
 // Weg 2/3 (Notlösung): Icon direkt aus der Datei bzw. das kleine 32-px-Explorer-Icon.
 // Danach werden die Pixel ausgelesen, damit wir sie selbst ins Dock malen können.
 
-use std::ptr::null_mut;
-use windows_sys::Win32::Graphics::Gdi::{
-    DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER,
-    BI_RGB, DIB_RGB_COLORS,
-};
 use std::ffi::c_void;
+use std::ptr::null_mut;
 use windows_sys::core::GUID;
-use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows_sys::Win32::Foundation::SIZE;
 use windows_sys::Win32::Graphics::Gdi::HBITMAP;
+use windows_sys::Win32::Graphics::Gdi::{
+    DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+};
+use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows_sys::Win32::UI::Shell::{
     ILFree, SHCreateItemFromParsingName, SHGetFileInfoW, SHGetImageList, SHParseDisplayName, SHFILEINFOW, SHGFI_ICON,
     SHGFI_ICONLOCATION, SHGFI_LARGEICON, SHGFI_PIDL, SHGFI_SYSICONINDEX, SHIL_JUMBO,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, GetIconInfo, PrivateExtractIconsW, HICON, ICONINFO,
-};
+use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, PrivateExtractIconsW, HICON, ICONINFO};
 
 /// Ein fertig ausgelesenes Icon. Pixel im BGRA-Format, Farben schon "vormultipliziert".
 #[derive(Clone)]
@@ -146,9 +143,7 @@ fn versions_teile(name: &str) -> Option<(String, Vec<u32>)> {
 
 /// Liegt der Pfad in einem Versions-Ordner? (Dann kann er nach einem Update ungültig werden.)
 pub fn ist_versioniert(pfad: &str) -> bool {
-    std::path::Path::new(pfad)
-        .components()
-        .any(|k| versions_teile(&k.as_os_str().to_string_lossy()).is_some())
+    std::path::Path::new(pfad).components().any(|k| versions_teile(&k.as_os_str().to_string_lossy()).is_some())
 }
 
 /// Findet für einen nicht mehr vorhandenen Pfad die neueste Version im Ordner daneben
@@ -186,7 +181,9 @@ pub fn lade_bild(pfad: &str) -> Option<Icon> {
     unsafe {
         let pfad_w = breit(pfad);
         let mut fabrik: *mut c_void = null_mut();
-        if SHCreateItemFromParsingName(pfad_w.as_ptr(), null_mut(), &IID_BILD_FABRIK, &mut fabrik) < 0 || fabrik.is_null() {
+        if SHCreateItemFromParsingName(pfad_w.as_ptr(), null_mut(), &IID_BILD_FABRIK, &mut fabrik) < 0
+            || fabrik.is_null()
+        {
             return None;
         }
         let tabelle = *(fabrik as *const *const usize);
@@ -229,15 +226,14 @@ pub fn lade_bild(pfad: &str) -> Option<Icon> {
 
 /// Lädt das Icon zu einem Pfad in voller Größe (bis 256 px).
 /// Zum Anzeigen danach mit `verkleinern` auf die Dock-Größe bringen.
-/// Wurde seit dem letzten Aufräumen ein Icon von Windows geholt? (siehe dock.rs: Speicher aufräumen)
+/// Wurde seit dem letzten Aufräumen ein Icon von Windows geholt? (siehe dock/mod.rs: Speicher aufräumen)
 pub static NEU_GELADEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn lade_icon(pfad: &str) -> Option<Icon> {
     NEU_GELADEN.store(true, std::sync::atomic::Ordering::Relaxed);
     unsafe {
-        let handle = hole_explorer_icon(pfad)
-            .or_else(|| hole_grosses_icon(pfad, 256))
-            .or_else(|| hole_standard_icon(pfad))?;
+        let handle =
+            hole_explorer_icon(pfad).or_else(|| hole_grosses_icon(pfad, 256)).or_else(|| hole_standard_icon(pfad))?;
         let icon = icon_zu_pixel(handle);
         DestroyIcon(handle); // Windows-Ressource zurückgeben
         icon.map(zuschneiden)
@@ -267,13 +263,7 @@ unsafe fn hole_explorer_icon(pfad: &str) -> Option<HICON> {
         ILFree(adresse);
         ok
     } else {
-        SHGetFileInfoW(
-            pfad_w.as_ptr(),
-            0,
-            &mut info,
-            std::mem::size_of::<SHFILEINFOW>() as u32,
-            SHGFI_SYSICONINDEX,
-        )
+        SHGetFileInfoW(pfad_w.as_ptr(), 0, &mut info, std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX)
     };
     if ok == 0 {
         return None;
@@ -419,13 +409,8 @@ unsafe fn hole_grosses_icon(pfad: &str, groesse: i32) -> Option<HICON> {
 
     // Windows fragen, in welcher Datei und an welcher Stelle das Icon liegt
     let mut info: SHFILEINFOW = std::mem::zeroed();
-    let ok = SHGetFileInfoW(
-        pfad_w.as_ptr(),
-        0,
-        &mut info,
-        std::mem::size_of::<SHFILEINFOW>() as u32,
-        SHGFI_ICONLOCATION,
-    );
+    let ok =
+        SHGetFileInfoW(pfad_w.as_ptr(), 0, &mut info, std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_ICONLOCATION);
 
     // Icon-Datei auslesen (leer = die Datei selbst)
     let (icon_datei, nummer) = if ok != 0 && info.szDisplayName[0] != 0 {
@@ -435,16 +420,7 @@ unsafe fn hole_grosses_icon(pfad: &str, groesse: i32) -> Option<HICON> {
     };
 
     let mut handle: HICON = null_mut();
-    let anzahl = PrivateExtractIconsW(
-        icon_datei.as_ptr(),
-        nummer,
-        groesse,
-        groesse,
-        &mut handle,
-        null_mut(),
-        1,
-        0,
-    );
+    let anzahl = PrivateExtractIconsW(icon_datei.as_ptr(), nummer, groesse, groesse, &mut handle, null_mut(), 1, 0);
     if anzahl >= 1 && anzahl != u32::MAX && !handle.is_null() {
         Some(handle)
     } else {
@@ -529,11 +505,7 @@ unsafe fn icon_zu_pixel(handle: HICON) -> Option<Icon> {
 }
 
 /// Kopiert die Pixel eines Windows-Bilds als 32-Bit-Werte heraus.
-unsafe fn lies_bitmap(
-    bitmap: windows_sys::Win32::Graphics::Gdi::HBITMAP,
-    breite: i32,
-    hoehe: i32,
-) -> Option<Vec<u32>> {
+unsafe fn lies_bitmap(bitmap: windows_sys::Win32::Graphics::Gdi::HBITMAP, breite: i32, hoehe: i32) -> Option<Vec<u32>> {
     let mut bild_info: BITMAPINFO = std::mem::zeroed();
     bild_info.bmiHeader = BITMAPINFOHEADER {
         biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -551,15 +523,7 @@ unsafe fn lies_bitmap(
 
     let mut pixel = vec![0u32; (breite * hoehe) as usize];
     let dc = GetDC(null_mut());
-    let zeilen = GetDIBits(
-        dc,
-        bitmap,
-        0,
-        hoehe as u32,
-        pixel.as_mut_ptr() as *mut _,
-        &mut bild_info,
-        DIB_RGB_COLORS,
-    );
+    let zeilen = GetDIBits(dc, bitmap, 0, hoehe as u32, pixel.as_mut_ptr() as *mut _, &mut bild_info, DIB_RGB_COLORS);
     ReleaseDC(null_mut(), dc);
 
     if zeilen == 0 {

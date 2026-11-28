@@ -1,0 +1,196 @@
+// dock/menues.rs — Rechtsklick-Menüs: Dock-Menü und Tray-Menü.
+
+use super::*;
+
+/// Zeigt unser eigenes Menü (im Look des Docks) und gibt die gewählte Nummer zurück (0 = nichts).
+pub(super) fn menue_zeigen(stil: &Stil, eintraege: &[(usize, String)]) -> usize {
+    // Trennstriche aufräumen: keiner ganz oben/unten, nie zwei hintereinander
+    // (sonst bleibt z. B. bei Store-Apps oben ein einsamer Strich übrig)
+    let mut sauber: Vec<(usize, String)> = Vec::new();
+    for (id, text) in eintraege {
+        let ist_strich = *id == 0;
+        if ist_strich && sauber.last().is_none_or(|(letzte, _)| *letzte == 0) {
+            continue;
+        }
+        sauber.push((*id, text.clone()));
+    }
+    if sauber.last().is_some_and(|(id, _)| *id == 0) {
+        sauber.pop();
+    }
+    crate::menue::zeigen(stil, &sauber)
+}
+
+/// Look für Menüs: vom angegebenen Dock — oder vom ersten Dock (Tray)
+pub(super) fn stil_fuer(fenster: Option<HWND>) -> Stil {
+    mit_zustand(|z| {
+        let dock = match fenster {
+            Some(f) => z.docks.iter().find(|d| d.fenster == f),
+            None => z.docks.iter().find(|d| d.aktiv).or(z.docks.first()),
+        };
+        dock.map(|d| Stil::von(&d.e))
+    })
+    .flatten()
+    .unwrap_or_else(|| Stil::von(&Einstellungen::default()))
+}
+
+/// Rechtsklick aufs Dock: Menü für das Icon unter der Maus (oder fürs ganze Dock)
+pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
+    // Weggefahrenes Dock (Automatisch ausblenden): Rechtsklick auf den Rand-Streifen ignorieren
+    if mit_dock(fenster, |d| d.versteckt.wert > 0.5).unwrap_or(false) {
+        return;
+    }
+    const ADMIN: usize = 1;
+    const SPEICHERORT: usize = 2;
+    const UMBENENNEN: usize = 3;
+    const ICON_WAEHLEN: usize = 4;
+    const ICON_ZURUECK: usize = 5;
+    const TRENNER_EINFUEGEN: usize = 6;
+    const ENTFERNEN: usize = 7;
+    const EINSTELLUNGEN: usize = 8;
+    const IM_EXPLORER: usize = 9;
+
+    // Was liegt unter der Maus?
+    let treffer = mit_dock(fenster, |dock| {
+        let (u, w) = maus_dock(dock, l);
+        icon_unter(dock, u, w).map(|i| (i, dock.apps[i].eintrag.clone(), dock.id))
+    })
+    .flatten();
+
+    let mut eintraege: Vec<(usize, String)> = Vec::new();
+    match &treffer {
+        Some((_, e, _)) if e.ist_trenner() => {
+            eintraege.push((ENTFERNEN, "Trennlinie entfernen".into()));
+        }
+        Some((_, e, _)) => {
+            let echte_datei = !e.pfad.to_lowercase().starts_with("shell:");
+            if Path::new(&e.pfad).is_dir() {
+                eintraege.push((IM_EXPLORER, "Im Explorer öffnen".into()));
+            }
+            if echte_datei && kann_dateien_oeffnen(&e.pfad) {
+                eintraege.push((ADMIN, "Als Administrator starten".into()));
+            }
+            if echte_datei {
+                eintraege.push((SPEICHERORT, "Dateispeicherort öffnen".into()));
+            }
+            eintraege.push((0, String::new()));
+            eintraege.push((UMBENENNEN, "Umbenennen …".into()));
+            eintraege.push((ICON_WAEHLEN, "Eigenes Icon wählen …".into()));
+            if e.icon.is_some() {
+                eintraege.push((ICON_ZURUECK, "Standard-Icon wiederherstellen".into()));
+            }
+            eintraege.push((TRENNER_EINFUEGEN, "Trennlinie dahinter einfügen".into()));
+            eintraege.push((0, String::new()));
+            eintraege.push((ENTFERNEN, format!("\u{201E}{}\u{201C} entfernen", e.name)));
+        }
+        None => {
+            eintraege.push((TRENNER_EINFUEGEN, "Trennlinie hinzufügen".into()));
+        }
+    }
+    eintraege.push((0, String::new()));
+    eintraege.push((EINSTELLUNGEN, "Einstellungen …".into()));
+
+    let auswahl = menue_zeigen(&stil_fuer(Some(fenster)), &eintraege);
+
+    // Hilfsfunktion: Eintrag ändern, Icon neu laden, speichern
+    let aendern = |index: usize, aenderung: &dyn Fn(&mut AppEintrag)| {
+        mit_zustand(|z| {
+            if let Some(dock) = z.docks.iter_mut().find(|d| d.fenster == fenster) {
+                if let Some(app) = dock.apps.get_mut(index) {
+                    aenderung(&mut app.eintrag);
+                    app.gross = icons::lade_fuer(&app.eintrag);
+                    app.normal = None;
+                    dock.skaliert_fuer = 0.0;
+                    dock.wecken();
+                }
+            }
+            speichern(z);
+        });
+    };
+
+    match (auswahl, treffer) {
+        (ADMIN, Some((_, e, _))) => starte_mit(&e.pfad, None, true),
+        (IM_EXPLORER, Some((_, e, _))) => starte_app(&e.pfad),
+        (SPEICHERORT, Some((_, e, _))) => speicherort_oeffnen(&e.pfad),
+        (UMBENENNEN, Some((_, e, dock_id))) => {
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = std::process::Command::new(exe).args(["--umbenennen", &dock_id.to_string(), &e.pfad]).spawn();
+            }
+        }
+        (ICON_WAEHLEN, Some((i, _, _))) => {
+            if let Some(datei) = icon_datei_waehlen(fenster) {
+                aendern(i, &|e| e.icon = Some(datei.clone()));
+            }
+        }
+        (ICON_ZURUECK, Some((i, _, _))) => aendern(i, &|e| e.icon = None),
+        (TRENNER_EINFUEGEN, treffer) => {
+            mit_zustand(|z| {
+                if let Some(dock) = z.docks.iter_mut().find(|d| d.fenster == fenster) {
+                    let stelle = treffer.map_or(dock.apps.len(), |(i, _, _)| i + 1);
+                    dock.apps.insert(stelle, DockApp::neu(AppEintrag::trenner(), None, false));
+                    dock.neu_ordnen = true;
+                    dock.wecken();
+                }
+                speichern(z);
+            });
+        }
+        (ENTFERNEN, Some((i, _, _))) => {
+            mit_dock(fenster, |dock| {
+                if let Some(app) = dock.apps.get_mut(i) {
+                    app.wird_entfernt = true; // schrumpft weg, die anderen rücken nach
+                    dock.wecken();
+                }
+            });
+            mit_zustand(|z| speichern(z));
+        }
+        (EINSTELLUNGEN, _) => oeffne_einstellungen(),
+        _ => {}
+    }
+}
+
+/// Download-Seite der neuen Version im Browser öffnen
+pub(super) fn update_oeffnen() {
+    if let Some(neu) = crate::update::gefunden() {
+        // Nur Links zu GitHub öffnen — niemals irgendetwas anderes aus der Antwort
+        if neu.link.starts_with("https://github.com/") {
+            starte_app(&neu.link);
+        }
+    }
+}
+
+/// Rechtsklick aufs Tray-Icon: Einstellungen / Ein-Ausblenden / Beenden
+pub(super) unsafe fn tray_menue(steuer: HWND) {
+    const EINSTELLUNGEN: usize = 1;
+    const UMSCHALTEN: usize = 2;
+    const BEENDEN: usize = 3;
+
+    const UPDATE: usize = 4;
+
+    let sichtbar = mit_zustand(|z| z.alle_sichtbar).unwrap_or(true);
+    let mut eintraege = Vec::new();
+    if let Some(neu) = crate::update::gefunden() {
+        eintraege.push((UPDATE, format!("\u{2B07}  Update {} installieren …", neu.version)));
+        eintraege.push((0, String::new()));
+    }
+    eintraege.extend([
+        (EINSTELLUNGEN, "Einstellungen …".to_string()),
+        (UMSCHALTEN, if sichtbar { "Docks ausblenden" } else { "Docks einblenden" }.to_string()),
+        (0, String::new()),
+        (BEENDEN, "Quiver beenden".to_string()),
+    ]);
+
+    match menue_zeigen(&stil_fuer(None), &eintraege) {
+        UPDATE => oeffne_einstellungen(), // dort oben rechts: Klick installiert
+        EINSTELLUNGEN => oeffne_einstellungen(),
+        UMSCHALTEN => {
+            mit_zustand(alle_umschalten);
+        }
+        BEENDEN => {
+            DestroyWindow(steuer);
+        }
+        _ => {}
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  Nachrichten von Windows
+// ═══════════════════════════════════════════════════════════════

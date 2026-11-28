@@ -39,10 +39,15 @@ The settings window runs as a separate process and is completely gone when you c
 
 ## Installation
 
-1. Download `quiver.exe` from the [latest release](https://github.com/KevinGandler/quiver/releases/latest)
-2. Run it — no installer needed
+1. Download **`QuiverSetup.exe`** from the [latest release](https://github.com/KevinGandler/quiver/releases/latest)
+2. Run it — choose "just for me" (no admin rights needed) or "for all users", and where to install
 3. Drag your favorite apps onto the dock
 4. Right-click the tray icon → **Settings** to add more docks and change the look
+
+Quiver updates itself: when a new version is out, a badge appears top right in the settings — one click installs it.
+Uninstall it like any other program via **Windows Settings → Apps**.
+
+Prefer no installer? `quiver.exe` from the release also runs on its own.
 
 Settings are stored in `%APPDATA%\Quiver\config.toml`.
 
@@ -59,6 +64,9 @@ cargo build --release
 ```
 
 The program ends up in `target\release\quiver.exe`.
+
+To build the installer as well, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) and run `.\setup-bauen.ps1` —
+the result is `target\installer\QuiverSetup.exe`.
 
 ## Support
 

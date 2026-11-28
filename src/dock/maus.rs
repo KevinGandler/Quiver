@@ -1,0 +1,339 @@
+// dock/maus.rs — Maus im Dock: Drüberfahren, Klicken, Icons umsortieren, Docks verschieben, Loslassen.
+
+use super::*;
+
+pub(super) fn maus_jetzt() -> (f32, f32) {
+    let mut p = POINT { x: 0, y: 0 };
+    unsafe {
+        GetCursorPos(&mut p);
+    }
+    (p.x as f32, p.y as f32)
+}
+
+/// Mausposition aus `l` (Fenster-Pixel) → Bildschirm
+pub(super) fn maus_schirm(dock: &Dock, l: LPARAM) -> (f32, f32) {
+    let x = (l & 0xFFFF) as i16 as i32;
+    let y = ((l >> 16) & 0xFFFF) as i16 as i32;
+    ((x + dock.fenster_pos.0) as f32, (y + dock.fenster_pos.1) as f32)
+}
+
+/// Mausposition aus `l` → Dock-Koordinaten (u, w)
+pub(super) fn maus_dock(dock: &Dock, l: LPARAM) -> (f32, f32) {
+    let (x, y) = maus_schirm(dock, l);
+    dock.achse().zu_dock(x, y)
+}
+
+/// Welches Icon liegt unter dem Punkt? (Dock-Koordinaten)
+pub(super) fn icon_unter(dock: &Dock, u: f32, w: f32) -> Option<usize> {
+    dock.apps.iter().position(|app| {
+        app.rect.is_some_and(|r| !app.wird_entfernt && u >= r.x && u < r.x + r.b && w >= dock.bg.y && w < r.y + r.h)
+    })
+}
+
+pub(super) unsafe fn maus_bewegt(fenster: HWND, l: LPARAM) {
+    if dock_verschieben(fenster, l) {
+        return;
+    }
+    maus_bewegt_im_dock(fenster, l);
+
+    // Icon aus ALLEN Docks rausgezogen? Dann übernimmt das Windows-Drag & Drop
+    // (→ Desktop, Explorer-Ordner, ...). Trennlinien sind keine Dateien → die nicht.
+    let starten = mit_dock(fenster, |dock| {
+        // Sobald es das eigene Dock verlässt — auch auf dem Weg zu einem anderen Dock. So
+        // verhält sich das Ziehen überall gleich: andere Docks machen eine Lücke auf, genau wie
+        // beim Reinziehen aus dem Explorer.
+        let z = dock.ziehen.as_mut().filter(|z| z.aktiv && !z.windows && z.raus.wert > 0.5)?;
+        let app = dock.apps.get(z.index).filter(|a| !a.eintrag.ist_trenner())?;
+        z.windows = true;
+        Some((z.index, app.eintrag.clone(), app.normal.clone()))
+    })
+    .flatten();
+    if let Some((index, eintrag, bild)) = starten {
+        windows_ziehen(fenster, index, eintrag, bild);
+    }
+}
+
+/// Das Windows-Drag & Drop für ein rausgezogenes Icon. Wartet, bis losgelassen wurde.
+pub(super) unsafe fn windows_ziehen(fenster: HWND, index: usize, eintrag: AppEintrag, bild: Option<Icon>) {
+    ReleaseCapture();
+    let pfad = eintrag.pfad.clone();
+    let pfad = pfad.as_str();
+    WINDOWS_ZIEHEN.with(|w| *w.borrow_mut() = Some(WindowsZiehen { quelle: fenster, index, eintrag, zurueck: false }));
+    // Während Windows das Ziehen steuert, läuft unsere normale Schleife nicht → per Timer malen
+    let steuer = STEUER.with(|s| s.get());
+    SetTimer(steuer, TIMER_ZIEH_BILD, 15, None);
+
+    let ergebnis = ablage::ziehen_starten(fenster, pfad, bild.as_ref());
+
+    KillTimer(steuer, TIMER_ZIEH_BILD);
+    let zurueck = WINDOWS_ZIEHEN.with(|w| w.borrow_mut().take()).is_some_and(|w| w.zurueck);
+
+    mit_zustand(|z| {
+        let Some(dock) = z.docks.iter_mut().find(|d| d.fenster == fenster) else { return };
+        let Some(zieh) = dock.ziehen.take() else { return };
+        dock.gedrueckt = None;
+        dock.maus_verfolgt = false;
+        dock.neu_ordnen = true;
+        dock.wecken();
+        let passt = dock.apps.get(zieh.index).is_some_and(|a| a.eintrag.pfad == pfad);
+        match ergebnis {
+            // Auf dem Desktop / in einem Ordner / in einem anderen Dock gelandet → hier weg
+            ablage::ZiehErgebnis::Abgelegt if !zurueck && passt => {
+                dock.apps.remove(zieh.index);
+            }
+            // Losgelassen, wo es niemand nimmt (z. B. Taskleiste) → verpufft wie früher
+            ablage::ZiehErgebnis::Abgelehnt if !zurueck && passt => {
+                let app = dock.apps.remove(zieh.index);
+                let g = dock.groesse.wert;
+                let rect = Rechteck { x: zieh.u.wert - g / 2.0, y: dock.bg.y + dock.innen_px() + g * 0.12, b: g, h: g };
+                dock.verpuffen.push(Verpuffen { icon: app.normal, rect, rest: Feder::neu(1.0) });
+            }
+            // Esc gedrückt oder zurück ins Dock → Icon gleitet wieder an seinen Platz
+            _ => {}
+        }
+        speichern(z);
+    });
+}
+
+/// Mausbewegung über einem Dock (Hover, Umsortieren beim Ziehen)
+pub(super) unsafe fn maus_bewegt_im_dock(fenster: HWND, l: LPARAM) {
+    mit_dock(fenster, |dock| {
+        if !dock.maus_verfolgt {
+            let mut verfolgen = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: dock.fenster,
+                dwHoverTime: 0,
+            };
+            TrackMouseEvent(&mut verfolgen);
+            dock.maus_verfolgt = true;
+        }
+
+        let (x, y) = maus_schirm(dock, l);
+        let (u, _) = dock.achse().zu_dock(x, y);
+        let platz = dock.ziehen.as_ref().map(|z| ziel_platz(dock, u, dock.lage_u.wert, z.index));
+
+        if let Some(z) = dock.ziehen.as_mut() {
+            if !z.aktiv && ((x - z.start.0).abs() > 6.0 || (y - z.start.1).abs() > 6.0) {
+                z.aktiv = true;
+                dock.gedrueckt = None;
+            }
+            // Umsortieren: Icon an den Platz unter der Maus schieben → die anderen gleiten zur Seite
+            if z.aktiv && z.raus.wert < 0.5 && z.index < dock.apps.len() {
+                if let Some(neu) = platz.filter(|&p| p != z.index && p < dock.apps.len()) {
+                    let alt = z.index;
+                    z.index = neu;
+                    let app = dock.apps.remove(alt);
+                    dock.apps.insert(neu, app);
+                    dock.neu_ordnen = true;
+                }
+            }
+        }
+        dock.wecken();
+    });
+}
+
+pub(super) unsafe fn maus_gedrueckt(fenster: HWND, l: LPARAM) {
+    mit_dock(fenster, |dock| {
+        let (u, w) = maus_dock(dock, l);
+        if let Some(index) = icon_unter(dock, u, w) {
+            let start_u = dock.apps[index].rect.map_or(u, |r| r.x + r.b / 2.0);
+            dock.gedrueckt = Some(index);
+            dock.ziehen = Some(Ziehen {
+                index,
+                start: maus_schirm(dock, l),
+                aktiv: false,
+                u: Feder::neu(start_u),
+                raus: Feder::neu(0.0),
+                ziel_dock: None,
+                windows: false,
+            });
+            // "Capture": Maus-Ereignisse kommen weiter zu uns, auch außerhalb des Docks
+            SetCapture(fenster);
+            dock.wecken();
+        } else if !dock.fixiert && dock.bg.enthaelt(u, w) {
+            // Am Hintergrund gepackt → ganzes Dock verschieben
+            dock.verschieben = Some(Verschieben {
+                start: maus_schirm(dock, l),
+                start_mitte: dock.lage_u.wert,
+                start_abstand: dock.lage_w.wert,
+            });
+            SetCapture(fenster);
+            dock.wecken();
+        }
+    });
+}
+
+/// Ganzes Dock mit der Maus verschieben. Überdeckt es dabei ein anderes Dock, bleibt es stehen.
+pub(super) fn dock_verschieben(fenster: HWND, l: LPARAM) -> bool {
+    mit_zustand(|z| {
+        let Some(i) = z.docks.iter().position(|d| d.fenster == fenster) else { return false };
+        if z.docks[i].verschieben.is_none() {
+            return false;
+        }
+        let umfelder: Vec<lage::Umfeld> = (0..z.docks.len()).map(|j| umfeld_fuer(z, j)).collect();
+        let d = &z.docks[i];
+        let Some(v) = &d.verschieben else { return false };
+        let u = &umfelder[i];
+        let (b, s) = (u.bereich, d.skalierung);
+        let (sx, sy) = maus_schirm(d, l);
+        let (u0, w0) = lage::zu_dock(d.kante, &b, v.start.0, v.start.1);
+        let (u1, w1) = lage::zu_dock(d.kante, &b, sx, sy);
+        let n = d.apps.len();
+
+        // Neue Position entlang der Kante (nahe der Mitte rastet es ein)
+        let mut position = lage::position_aus_mitte(d.kante, v.start_mitte + (u1 - u0), &d.e, n, u);
+        if (position - 0.5).abs() < 0.015 {
+            position = 0.5;
+        }
+        // Neuer Abstand zum Rand
+        let max = lage::max_abstand_einstellung(d.kante, &d.e, u);
+        let abstand = (((v.start_abstand + (w1 - w0)) / s).round() as i32).clamp(0, max.max(0));
+
+        // Passt das, ohne ein anderes Dock zu überdecken?
+        let andere: Vec<Rechteck> = z
+            .docks
+            .iter()
+            .enumerate()
+            .filter(|(j, o)| *j != i && o.aktiv)
+            .map(|(j, o)| lage::rechteck(o.kante, o.position, &o.e, o.apps.len(), &umfelder[j]))
+            .collect();
+        let passt = |pos: f32, abst: i32| {
+            let mut e = d.e.clone();
+            e.abstand_unten = abst;
+            let r = lage::rechteck(d.kante, pos, &e, n, u);
+            !andere.iter().any(|o| lage::zu_nah(&r, o, s))
+        };
+        let (alt_pos, alt_abst) = (d.position, d.e.abstand_unten);
+        let neu =
+            [(position, abstand), (position, alt_abst), (alt_pos, abstand)].into_iter().find(|(p, a)| passt(*p, *a));
+
+        let d = &mut z.docks[i];
+        if let Some((p, a)) = neu {
+            d.position = p;
+            d.e.abstand_unten = a;
+        }
+        d.wecken();
+        true
+    })
+    .unwrap_or(false)
+}
+
+/// Was beim Loslassen passieren soll (wird erst nach dem Loslassen des Zustands ausgeführt)
+pub(super) enum NachLoslassen {
+    Nichts,
+    Starten(String),
+    Stapel(String, Rechteck, Kante), // Ordner: Inhalt neben dem Icon (Bildschirm-Rechteck) zeigen
+    Speichern,
+}
+
+pub(super) unsafe fn maus_losgelassen(fenster: HWND, l: LPARAM) {
+    ReleaseCapture();
+    let aktion = mit_zustand(|z| {
+        let Some(quelle) = z.docks.iter().position(|d| d.fenster == fenster) else {
+            return NachLoslassen::Nichts;
+        };
+        let (sx, sy) = maus_schirm(&z.docks[quelle], l);
+        let dock = &mut z.docks[quelle];
+        if dock.verschieben.take().is_some() {
+            dock.wecken();
+            return NachLoslassen::Speichern; // neue Lage merken
+        }
+        let (u, w) = dock.achse().zu_dock(sx, sy);
+        dock.gedrueckt = None;
+        dock.wecken();
+        let Some(zieh) = dock.ziehen.take() else { return NachLoslassen::Nichts };
+
+        if !zieh.aktiv {
+            // Kein Ziehen → Klick → hüpfen + starten.
+            // (Etwas großzügig prüfen: das Icon war ja eingedrückt, also kleiner.)
+            let g = dock.groesse.wert;
+            let bg_anfang = dock.bg.y;
+            let Some(app) = dock.apps.get_mut(zieh.index) else { return NachLoslassen::Nichts };
+            let Some(r) = app.rect.map(|r| r.vergroessert(g * 0.2)) else { return NachLoslassen::Nichts };
+            if !app.eintrag.ist_trenner() && u >= r.x && u < r.x + r.b && w >= bg_anfang && w < r.y + r.h {
+                let pfad = app.eintrag.pfad.clone();
+                // Ordner → als Stapel aufklappen (statt im Explorer öffnen)
+                if Path::new(&pfad).is_dir() {
+                    let icon = app.rect.unwrap_or(r);
+                    let anker = Rechteck { x: icon.x, y: dock.bg.y, b: icon.b, h: dock.bg.h };
+                    return NachLoslassen::Stapel(pfad, dock.achse().zu_bildschirm(anker), dock.kante);
+                }
+                app.huepfen = Some(Instant::now());
+                return NachLoslassen::Starten(pfad);
+            }
+            return NachLoslassen::Nichts;
+        }
+
+        // Über einem vollen Dock losgelassen? Dann wackelt es, und das Icon bleibt, wo es war.
+        if let Some(ziel) = zieh.ziel_dock.filter(|&i| i < z.docks.len() && zieh.raus.wert > 0.5) {
+            let platz = lage::max_icons(z.docks[ziel].kante, &z.docks[ziel].e, &umfeld_fuer(z, ziel));
+            let belegt = z.docks[ziel].apps.iter().filter(|a| !a.wird_entfernt).count();
+            if belegt >= platz {
+                z.docks[ziel].wackeln = Some(Instant::now());
+                z.docks[ziel].wecken();
+                let dock = &mut z.docks[quelle];
+                dock.neu_ordnen = true;
+                return NachLoslassen::Nichts;
+            }
+        }
+        let dock = &mut z.docks[quelle];
+
+        if zieh.index >= dock.apps.len() {
+            return NachLoslassen::Nichts; // Liste hat sich inzwischen geändert (z. B. neu geladen)
+        }
+        if zieh.raus.wert > 0.5 {
+            let app = dock.apps.remove(zieh.index);
+            dock.neu_ordnen = true;
+
+            // Über einem anderen Dock losgelassen → dorthin verschieben
+            if let Some(ziel) = zieh.ziel_dock.filter(|&i| i < z.docks.len()) {
+                let ziel_dock = &mut z.docks[ziel];
+                let (zu, _) = ziel_dock.achse().zu_dock(sx, sy);
+                let mitte_u = ziel_dock.bg.x + ziel_dock.bg.b / 2.0;
+                let stelle = einfuege_stelle(ziel_dock, zu, mitte_u);
+                if !ziel_dock.apps.iter().any(|a| a.eintrag.pfad.eq_ignore_ascii_case(&app.eintrag.pfad)) {
+                    let mut neu = DockApp::neu(app.eintrag, app.gross, false);
+                    neu.da = Feder::neu(0.0);
+                    ziel_dock.apps.insert(stelle, neu);
+                    ziel_dock.skaliert_fuer = 0.0;
+                    ziel_dock.neu_ordnen = true;
+                    ziel_dock.wecken();
+                }
+            } else {
+                // Ins Leere → verpuffen lassen
+                let dock = &mut z.docks[quelle];
+                let g = dock.groesse.wert;
+                let rect = Rechteck { x: zieh.u.wert - g / 2.0, y: dock.bg.y + dock.innen_px() + g * 0.12, b: g, h: g };
+                dock.verpuffen.push(Verpuffen { icon: app.normal, rect, rest: Feder::neu(1.0) });
+            }
+        } else if let Some(app) = dock.apps.get_mut(zieh.index) {
+            // Abgelegt → gleitet von der Maus an seinen Platz
+            let g = dock.groesse.wert;
+            app.rect = Some(Rechteck { x: zieh.u.wert - g / 2.0, y: 0.0, b: g, h: g });
+            dock.neu_ordnen = true;
+        }
+        NachLoslassen::Speichern
+    });
+
+    match aktion {
+        Some(NachLoslassen::Starten(pfad)) => starte_app(&pfad),
+        Some(NachLoslassen::Stapel(ordner, anker, kante)) => {
+            let stil = stil_fuer(Some(fenster));
+            if let Some(gewaehlt) = crate::stapel::zeigen(&stil, anker, kante, &ordner) {
+                starte_app(&gewaehlt.to_string_lossy());
+            }
+            // Maus ist jetzt woanders → Dock aufwecken (Zoom zurück, ggf. ausblenden)
+            mit_dock(fenster, |d| {
+                d.maus_verfolgt = false;
+                d.wecken();
+            });
+        }
+        Some(NachLoslassen::Speichern) => {
+            mit_zustand(|z| speichern(z));
+        }
+        _ => {}
+    }
+}
+
+// ── Modernes Drag & Drop: wird von ablage.rs aufgerufen ──────────
