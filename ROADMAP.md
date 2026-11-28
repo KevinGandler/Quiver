@@ -1,0 +1,34 @@
+# Quiver – Roadmap
+
+(Früher hieß das Projekt „KevDock“, kurz auch „Hafen“.)
+
+## Erledigt
+- [x] 0.1 Dock-Fenster (durchsichtig, immer oben)
+- [x] 0.2 Icons + Apps starten
+- [x] 0.3 Drag & Drop, Umsortieren, Rausziehen, Rechtsklick-Menü
+- [x] 0.3 Tray-Icon + Einstellungsfenster (eigener Prozess)
+- [x] 0.4 Neues Einstellungsfenster-Design mit Animationen
+- [x] 0.5 Federnde Dock-Animationen (Welle, Hüpfen, Pop), Store-App-Icons (Rechner)
+- [x] 0.6 Mehrere Docks (unten/oben/links/rechts), eigener Look pro Dock, Icons zwischen Docks ziehen
+- [x] 0.7 Docks verschiebbar (Maus + Einstellungen), Zentrieren, Fixieren, kein Überlappen
+- [x] 0.8 Volle Docks: Icons verkleinern sich automatisch, Limit je Bildschirm, Wackeln wenn voll
+- [x] 0.9 Punkt unter laufenden Apps, Namensschild (Tooltip) beim Drüberfahren
+- [x] 0.10 Autostart mit Windows, Docks im Vollbild ausblenden, Ebene "Nur Desktop", Segoe UI, dunkle Menüs
+- [x] 0.11 App-Menü (Admin, Speicherort, Umbenennen, eigenes Icon), Dateien aufs Icon ziehen, Trennlinien, Strg+Alt+D, Absturz-Protokoll
+- [x] 0.12 Eigenes Menü im Dock-Look, Drag & Drop aus dem Startmenü, Lücke beim Drüberziehen
+- [x] 0.13 Automatisch ausblenden (pro Dock), mehrere Bildschirme (Dock pro Bildschirm, Vollbild pro Bildschirm)
+- [x] 0.14 Ordner-Stapel, Update-Prüfung (GitHub), Steam-Spiele als laufend, Einstellungen exportieren/importieren
+- [x] 0.15 Neuer Name: **Quiver** (alte Einstellungen + Autostart werden automatisch übernommen)
+- [x] 0.16 Einstellungen neu aufgebaut (Docks links, Reiter pro Dock), Bugfixes, weniger CPU (Bildschirm-Zwischenspeicher, Autohide ohne Dauer-Neuzeichnen)
+
+- [x] 0.17 Neues Logo (Köcher mit Pfeilen) im Tray, in der Taskleiste und in den Einstellungen
+- [x] 0.18 Icons aus dem Dock auf den Desktop / in Ordner ziehen (Windows-Drag & Drop)
+
+## Als Nächstes
+
+## Für Version 1.0.0
+- [ ] **Hinweis beim ersten Start:** Kurze Info, dass man in den Einstellungen mehrere Docks
+      aktivieren kann (erst zu v1.0.0 einbauen, damit es beim Entwickeln nicht nervt)
+- [ ] Eigenes Programm-Icon (EXE + Tray)
+- [ ] Release-Build, GitHub-Release, Spenden-Knopf (Ko-fi / PayPal)
+      (GitHub-Projekt muss `KevinGandler/quiver` heißen — sonst `REPO` in update.rs anpassen)

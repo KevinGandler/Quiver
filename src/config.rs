@@ -1,0 +1,378 @@
+// config.rs — lädt und speichert alle Docks mit ihren Apps und Einstellungen.
+//
+// Die Datei liegt unter:  %APPDATA%\Quiver\config.toml
+// (Explorer-Adresszeile: %APPDATA%\Quiver eingeben → Ordner öffnet sich)
+// Du kannst sie mit jedem Texteditor bearbeiten.
+//
+// Aufbau:
+//   [[dock]]                  ← ein Dock
+//   id = 1
+//   name = "Hauptdock"
+//   kante = "unten"
+//   [dock.einstellungen]      ← sein Aussehen
+//   ...
+//   [[dock.app]]              ← seine Apps
+//   name = "Explorer"
+//   pfad = 'C:\Windows\explorer.exe'
+
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+
+/// Eine App im Dock: Anzeigename + Pfad zur EXE (oder Verknüpfung, Ordner ...)
+/// Eine Trennlinie ist ein Eintrag mit dem Pfad "---".
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+pub struct AppEintrag {
+    pub name: String,
+    pub pfad: String,
+    /// Eigenes Icon (Bild, .ico, .exe ...) statt des normalen
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+/// So steht eine Trennlinie in der Config
+pub const TRENNER: &str = "---";
+
+impl AppEintrag {
+    pub fn trenner() -> Self {
+        AppEintrag { name: "Trennlinie".into(), pfad: TRENNER.into(), icon: None }
+    }
+    pub fn ist_trenner(&self) -> bool {
+        self.pfad == TRENNER
+    }
+}
+
+/// An welcher Bildschirmkante sitzt ein Dock?
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Kante {
+    #[default]
+    Unten,
+    Oben,
+    Links,
+    Rechts,
+}
+
+impl Kante {
+    pub const ALLE: [Kante; 4] = [Kante::Unten, Kante::Oben, Kante::Links, Kante::Rechts];
+
+    /// Läuft das Dock waagrecht (unten/oben) oder senkrecht (links/rechts)?
+    pub fn waagrecht(self) -> bool {
+        matches!(self, Kante::Unten | Kante::Oben)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Kante::Unten => "Unten",
+            Kante::Oben => "Oben",
+            Kante::Links => "Links",
+            Kante::Rechts => "Rechts",
+        }
+    }
+}
+
+/// Alles, was man im Einstellungsfenster pro Dock verstellen kann.
+/// Größen in Pixel bei 100 % Windows-Skalierung. Farben: [Rot, Grün, Blau, Deckkraft].
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default)] // fehlt ein Wert in der Datei → Standardwert nehmen
+pub struct Einstellungen {
+    pub icon_groesse: i32,
+    pub icon_abstand: i32,
+    pub innenabstand: i32,
+    pub abstand_unten: i32, // Abstand zur Bildschirmkante (bzw. Taskleiste)
+    pub ecken_radius: f32,
+    pub hover_zoom: f32,
+    pub welle: bool, // Nachbar-Icons wachsen beim Drüberfahren mit (wie beim Mac)
+    pub laeuft_punkt: bool, // Punkt unter Apps, die gerade laufen
+    pub namen_zeigen: bool, // Namensschild beim Drüberfahren
+    pub hintergrund: [u8; 4],
+    pub rand: [u8; 4],
+    pub hover_farbe: [u8; 4],
+}
+
+impl Default for Einstellungen {
+    fn default() -> Self {
+        Einstellungen {
+            icon_groesse: 48,
+            icon_abstand: 10,
+            innenabstand: 10,
+            abstand_unten: 12,
+            ecken_radius: 18.0,
+            hover_zoom: 1.45,
+            welle: true,
+            laeuft_punkt: true,
+            namen_zeigen: true,
+            hintergrund: [25, 25, 30, 190],
+            rand: [255, 255, 255, 40],
+            hover_farbe: [255, 255, 255, 35],
+        }
+    }
+}
+
+fn wahr() -> bool {
+    true
+}
+
+fn mitte() -> f32 {
+    0.5
+}
+
+/// Ein Dock in der Config
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+pub struct DockConfig {
+    pub id: u32,
+    pub name: String,
+    #[serde(default)]
+    pub kante: Kante,
+    #[serde(default = "wahr")]
+    pub aktiv: bool,
+    /// Wo entlang der Kante: 0.0 = ganz links/oben, 0.5 = Mitte, 1.0 = ganz rechts/unten
+    #[serde(default = "mitte")]
+    pub position: f32,
+    /// Fixiert = kann nicht mit der Maus verschoben werden
+    #[serde(default)]
+    pub fixiert: bool,
+    /// Nur Desktop = liegt hinter allen Fenstern (überdeckt nie ein Programm)
+    #[serde(default)]
+    pub nur_desktop: bool,
+    /// Automatisch ausblenden = fährt an den Rand weg, sobald die Maus woanders ist
+    #[serde(default)]
+    pub auto_ausblenden: bool,
+    /// Auf welchem Bildschirm (Gerätename wie \\.\DISPLAY2). Leer = Hauptbildschirm.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bildschirm: String,
+    #[serde(default)]
+    pub einstellungen: Einstellungen,
+    #[serde(rename = "app", default)]
+    pub apps: Vec<AppEintrag>,
+}
+
+/// Einstellungen, die für ganz Quiver gelten (nicht pro Dock)
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default)]
+pub struct Allgemein {
+    /// Docks ausblenden, solange ein Spiel/Video im Vollbild läuft
+    pub vollbild_ausblenden: bool,
+    /// Tastenkürzel Strg + Alt + D zum Ein-/Ausblenden aller Docks
+    pub tastenkuerzel: bool,
+    /// Einmal am Tag auf GitHub nach einer neuen Version schauen
+    pub update_pruefen: bool,
+}
+
+impl Default for Allgemein {
+    fn default() -> Self {
+        Allgemein { vollbild_ausblenden: true, tastenkuerzel: true, update_pruefen: true }
+    }
+}
+
+/// Die ganze Config-Datei
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+pub struct Config {
+    #[serde(default)]
+    pub allgemein: Allgemein,
+    #[serde(rename = "dock", default)]
+    pub docks: Vec<DockConfig>,
+}
+
+impl Config {
+    /// Eine noch unbenutzte Dock-Nummer
+    pub fn neue_id(&self) -> u32 {
+        self.docks.iter().map(|d| d.id).max().unwrap_or(0) + 1
+    }
+
+    /// Erster freier Platz für ein neues Dock: (Bildschirm, Kante).
+    /// Pro Bildschirm darf an jeder Kante ein Dock sitzen. Hauptbildschirm zuerst.
+    pub fn freier_platz(&self) -> Option<(String, Kante)> {
+        let liste = crate::lage::bildschirme();
+        for b in liste.iter() {
+            for k in [Kante::Links, Kante::Rechts, Kante::Oben, Kante::Unten] {
+                let belegt = self
+                    .docks
+                    .iter()
+                    .any(|d| d.kante == k && crate::lage::aufloesen(&liste, &d.bildschirm).name == b.name);
+                if !belegt {
+                    // Hauptbildschirm als "" speichern (übersteht Umnummerieren durch Windows)
+                    return Some((if b.haupt { String::new() } else { b.name.clone() }, k));
+                }
+            }
+        }
+        None
+    }
+}
+
+/// So liest das Programm die Datei: neues Format ([[dock]]) ODER altes (nur [[app]]).
+#[derive(Deserialize)]
+struct Rohdaten {
+    #[serde(default)]
+    allgemein: Allgemein,
+    #[serde(rename = "dock", default)]
+    docks: Vec<DockConfig>,
+    // altes Format (bis Version 0.5)
+    einstellungen: Option<Einstellungen>,
+    #[serde(rename = "app", default)]
+    apps: Vec<AppEintrag>,
+}
+
+/// Wo liegt die Config-Datei?
+pub fn config_pfad() -> PathBuf {
+    let appdata = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
+    PathBuf::from(appdata).join("Quiver").join("config.toml")
+}
+
+/// Umzug von alten Namen: Das Programm hieß früher "KevDock" und kurz "Hafen" und speicherte
+/// unter %APPDATA%\KevDock bzw. %APPDATA%\Hafen. Gibt's dort eine Config und bei uns noch
+/// keine, wird sie übernommen (die neueste zuerst). Die alten Ordner bleiben liegen — die
+/// kannst du danach selbst löschen.
+pub fn alte_daten_uebernehmen() {
+    let neu = config_pfad();
+    if neu.exists() {
+        return;
+    }
+    let appdata = PathBuf::from(std::env::var("APPDATA").unwrap_or_else(|_| ".".into()));
+    for alter_name in ["Hafen", "KevDock"] {
+        let alt = appdata.join(alter_name).join("config.toml");
+        if alt.exists() {
+            if let Some(ordner) = neu.parent() {
+                let _ = fs::create_dir_all(ordner);
+            }
+            let _ = fs::copy(alt, &neu);
+            return;
+        }
+    }
+}
+
+/// Config laden. Gibt's noch keine, wird eine mit Beispiel-Apps angelegt.
+pub fn lade() -> Config {
+    let text = match fs::read_to_string(config_pfad()) {
+        Ok(text) => text,
+        Err(_) => {
+            let config = standard();
+            speichere(&config);
+            return config;
+        }
+    };
+
+    let roh: Rohdaten = match toml::from_str(&text) {
+        Ok(roh) => roh,
+        Err(fehler) => {
+            eprintln!("Config fehlerhaft, nehme Standard: {fehler}");
+            return standard();
+        }
+    };
+
+    let mut geaendert = false;
+    let mut config = Config { allgemein: roh.allgemein, docks: roh.docks };
+
+    // Altes Format → in ein Dock umwandeln
+    if config.docks.is_empty() {
+        let mut einstellungen = roh.einstellungen.unwrap_or_default();
+        // Uralte Config ohne Welle: kleinen Standard-Zoom anheben
+        if !text.contains("welle") && (einstellungen.hover_zoom - 1.12).abs() < 0.001 {
+            einstellungen.hover_zoom = Einstellungen::default().hover_zoom;
+        }
+        let apps = if roh.apps.is_empty() { standard().docks.remove(0).apps } else { roh.apps };
+        config.docks.push(DockConfig {
+            id: 1,
+            name: "Hauptdock".into(),
+            kante: Kante::Unten,
+            aktiv: true,
+            position: 0.5,
+            fixiert: false,
+            nur_desktop: false,
+            auto_ausblenden: false,
+            bildschirm: String::new(),
+            einstellungen,
+            apps,
+        });
+        geaendert = true;
+    }
+
+    geaendert |= aufraeumen(&mut config);
+    if geaendert {
+        speichere(&config);
+    }
+    config
+}
+
+/// Repariert Kleinigkeiten (doppelte Nummern, bekannte Starter-EXEs ...).
+/// Gibt `true` zurück, wenn sich etwas geändert hat.
+fn aufraeumen(config: &mut Config) -> bool {
+    let mut geaendert = false;
+    let mut gesehen = Vec::new();
+    for i in 0..config.docks.len() {
+        if gesehen.contains(&config.docks[i].id) || config.docks[i].id == 0 {
+            config.docks[i].id = config.neue_id();
+            geaendert = true;
+        }
+        gesehen.push(config.docks[i].id);
+        for app in config.docks[i].apps.iter_mut() {
+            if app.pfad.to_lowercase().ends_with(r"\system32\calc.exe") {
+                app.pfad = RECHNER.to_string();
+                geaendert = true;
+            }
+        }
+    }
+    geaendert
+}
+
+/// Sicherung einlesen (Text einer exportierten Datei). None = keine gültige Quiver-Sicherung.
+pub fn aus_text(text: &str) -> Option<Config> {
+    let roh: Rohdaten = toml::from_str(text).ok()?;
+    if roh.docks.is_empty() {
+        return None;
+    }
+    let mut config = Config { allgemein: roh.allgemein, docks: roh.docks };
+    aufraeumen(&mut config);
+    Some(config)
+}
+
+/// Config als Text (für die Sicherung)
+pub fn als_text(config: &Config) -> Option<String> {
+    toml::to_string(config).ok()
+}
+
+/// Config als Datei speichern
+pub fn speichere(config: &Config) {
+    let pfad = config_pfad();
+    if let Some(ordner) = pfad.parent() {
+        let _ = fs::create_dir_all(ordner);
+    }
+    match toml::to_string(config) {
+        Ok(text) => {
+            if let Err(fehler) = fs::write(&pfad, text) {
+                eprintln!("Config konnte nicht gespeichert werden: {fehler}");
+            }
+        }
+        Err(fehler) => eprintln!("Config konnte nicht umgewandelt werden: {fehler}"),
+    }
+}
+
+/// Der Windows-Rechner ist eine Store-App. `calc.exe` startet sie nur, hat aber ein altes
+/// Ersatz-Icon. Über diesen Pfad bekommen wir das echte Icon (und starten trotzdem richtig).
+const RECHNER: &str = r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";
+
+/// Die Beispiel-Apps beim allerersten Start
+fn standard() -> Config {
+    let app = |name: &str, pfad: &str| AppEintrag { name: name.into(), pfad: pfad.into(), icon: None };
+    Config {
+        allgemein: Allgemein::default(),
+        docks: vec![DockConfig {
+            id: 1,
+            name: "Hauptdock".into(),
+            kante: Kante::Unten,
+            aktiv: true,
+            position: 0.5,
+            fixiert: false,
+            nur_desktop: false,
+            auto_ausblenden: false,
+            bildschirm: String::new(),
+            einstellungen: Einstellungen::default(),
+            apps: vec![
+                app("Explorer", r"C:\Windows\explorer.exe"),
+                app("Editor", r"C:\Windows\System32\notepad.exe"),
+                app("Rechner", RECHNER),
+                app("Task-Manager", r"C:\Windows\System32\Taskmgr.exe"),
+            ],
+        }],
+    }
+}

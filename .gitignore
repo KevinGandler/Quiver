@@ -1,0 +1,12 @@
+# Build-Ordner von Rust (groß, wird beim Bauen neu erzeugt)
+/target/
+
+# Alte Logs / Hilfsdateien
+log.txt
+*.log
+
+# Editor & Windows
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

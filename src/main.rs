@@ -1,0 +1,130 @@
+// Kein schwarzes Konsolenfenster im Release-Build (beim Testen mit `cargo run` bleibt es da,
+// damit du Fehlermeldungen siehst).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+// Unsere eigenen Dateien ("Module") bekannt machen
+mod ablage;
+mod anim;
+mod autostart;
+mod config;
+mod dock;
+mod einstellungen;
+mod icons;
+mod lage;
+mod logo;
+mod menue;
+mod laufend;
+mod oberflaeche;
+mod render;
+mod schrift;
+mod stapel;
+mod tipp;
+mod tray;
+mod update;
+
+use std::ptr::null_mut;
+use windows_sys::Win32::System::Ole::OleInitialize;
+use windows_sys::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows_sys::Win32::Graphics::Dwm::DwmFlush;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, GetMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, WM_QUIT,
+};
+
+fn main() {
+    // Früher hieß das Programm "KevDock" bzw. "Hafen" → alte Einstellungen einmalig übernehmen
+    config::alte_daten_uebernehmen();
+    absturz_protokoll_einrichten();
+
+    // Mit "--einstellungen" gestartet? Dann NUR das Einstellungsfenster zeigen.
+    let argumente: Vec<String> = std::env::args().collect();
+    if argumente.iter().any(|a| a == "--einstellungen") {
+        einstellungen::starte();
+        return;
+    }
+    // "--umbenennen <dock> <pfad>": kleiner Dialog zum Umbenennen einer App
+    if argumente.get(1).map(String::as_str) == Some("--umbenennen") {
+        if let (Some(dock), Some(pfad)) = (argumente.get(2).and_then(|d| d.parse().ok()), argumente.get(3)) {
+            einstellungen::umbenennen(dock, pfad.clone());
+        }
+        return;
+    }
+
+    // Läuft Quiver schon? Dann statt eines zweiten Docks die Einstellungen öffnen.
+    if dock::laeuft_schon() {
+        dock::oeffne_einstellungen();
+        return;
+    }
+
+    unsafe {
+        // Windows sagen: "Ich kümmere mich selbst um Skalierung (125 %, 150 % ...)".
+        // Sonst wird das Dock auf hochauflösenden Bildschirmen unscharf hochgezogen.
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        // COM/OLE einschalten — brauchen die Explorer-Funktionen (Icons) und Drag & Drop
+        OleInitialize(std::ptr::null());
+    }
+
+    // Alter Autostart-Eintrag ("KevDock" / "Hafen") → auf Quiver umstellen
+    autostart::alten_eintrag_umziehen();
+
+    // Steuerfenster, Tray-Icon und alle Docks starten
+    if let Err(fehler) = dock::starte() {
+        eprintln!("Dock konnte nicht erstellt werden: {fehler}");
+        return;
+    }
+
+    // Die Nachrichten-Schleife: das Herz jedes Windows-Programms. Zwei Betriebsarten:
+    //  - Ruhe:      GetMessageW SCHLÄFT, bis Windows etwas meldet → 0 % CPU.
+    //  - Animation: Nachrichten abarbeiten, ein Bild malen, dann mit DwmFlush auf die nächste
+    //               Bildschirm-Aktualisierung warten → genau so flüssig wie dein Monitor (60–240 Hz).
+    unsafe {
+        let mut nachricht: MSG = std::mem::zeroed();
+        loop {
+            if dock::braucht_bild() {
+                while PeekMessageW(&mut nachricht, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    if nachricht.message == WM_QUIT {
+                        return;
+                    }
+                    TranslateMessage(&nachricht);
+                    DispatchMessageW(&nachricht);
+                }
+                dock::naechstes_bild();
+                if DwmFlush() < 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(8)); // Notlösung ohne DWM
+                }
+            } else {
+                if GetMessageW(&mut nachricht, null_mut(), 0, 0) <= 0 {
+                    return;
+                }
+                TranslateMessage(&nachricht);
+                DispatchMessageW(&nachricht); // leitet die Nachricht an dock::fenster_ereignis weiter
+            }
+        }
+    }
+}
+
+/// Stürzt Quiver ab, schreiben wir vorher noch auf, was passiert ist:
+/// %APPDATA%\Quiver\absturz.log  (die neuesten Einträge stehen unten)
+fn absturz_protokoll_einrichten() {
+    let vorher = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let datei = config::config_pfad().with_file_name("absturz.log");
+        let zeit = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let text = format!(
+            "[{zeit}] Quiver {} ist abgestürzt: {info}\n",
+            env!("CARGO_PKG_VERSION")
+        );
+        if let Some(ordner) = datei.parent() {
+            let _ = std::fs::create_dir_all(ordner);
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&datei) {
+            use std::io::Write;
+            let _ = f.write_all(text.as_bytes());
+        }
+        vorher(info); // die normale Fehlermeldung trotzdem noch ausgeben
+    }));
+}
