@@ -39,7 +39,11 @@ pub fn ziel_von(pfad: &str) -> Ziel {
         if let Some((name, kennung)) = familie.rsplit_once('_') {
             return Ziel::Store(name.to_string(), kennung.to_string());
         }
-        return Ziel::Unbekannt;
+        // Keine Store-App, sondern ein normales Programm aus dem Startmenü → dessen EXE
+        return match crate::ablage::startmenue_ziel(pfad) {
+            Some(exe) => Ziel::Exe(exe.to_lowercase()),
+            None => Ziel::Unbekannt,
+        };
     }
     if klein.ends_with(".exe") {
         return Ziel::Exe(klein);

@@ -36,18 +36,144 @@ fn breit(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Lädt das Icon für einen Dock-Eintrag: eigenes Icon, falls gewählt — sonst das normale.
+/// Lädt das Icon für einen Dock-Eintrag — zuerst aus dem Icon-Zwischenspeicher auf der
+/// Festplatte (schnell), sonst frisch von Windows (langsam, wird dann gespeichert).
 /// Trennlinien haben kein Icon.
 pub fn lade_fuer(eintrag: &crate::config::AppEintrag) -> Option<Icon> {
     if eintrag.ist_trenner() {
         return None;
     }
-    if let Some(eigenes) = &eintrag.icon {
-        if let Some(bild) = lade_bild(eigenes) {
-            return Some(bild);
-        }
+    cache_lesen(eintrag).or_else(|| lade_fuer_frisch(eintrag))
+}
+
+/// Holt das Icon frisch von Windows (eigenes Icon, falls gewählt — sonst das normale)
+/// und legt es im Zwischenspeicher ab.
+pub fn lade_fuer_frisch(eintrag: &crate::config::AppEintrag) -> Option<Icon> {
+    if eintrag.ist_trenner() {
+        return None;
     }
-    lade_icon(&eintrag.pfad)
+    let icon = eintrag
+        .icon
+        .as_ref()
+        .and_then(|eigenes| lade_bild(eigenes))
+        .or_else(|| lade_icon(&eintrag.pfad))
+        .map(|i| verkleinern(&i, CACHE_GROESSE));
+    if let Some(i) = &icon {
+        cache_schreiben(eintrag, i);
+    }
+    icon
+}
+
+// ── Icon-Zwischenspeicher ───────────────────────────────────
+//
+// Icons von Windows zu holen ist langsam — besonders direkt nach dem Hochfahren, wenn noch
+// nichts im Speicher ist. Darum legen wir jedes Icon (192 px reicht auch für Zoom bei 200 %
+// Skalierung) als kleine Datei unter %APPDATA%\Quiver\icons ab. Beim nächsten Start sind die
+// Icons dann sofort da. Ein paar Sekunden nach dem Start frischt das Dock alte Icons auf
+// (falls eine App ein neues Icon bekommen hat).
+
+/// So groß werden Icons im Zwischenspeicher abgelegt
+const CACHE_GROESSE: i32 = 192;
+/// Ab diesem Alter wird ein Icon im Hintergrund frisch geholt
+const CACHE_ALTER: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Datei im Zwischenspeicher für einen Eintrag (Name = Prüfsumme aus Pfad + eigenem Icon)
+fn cache_datei(eintrag: &crate::config::AppEintrag) -> std::path::PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    eintrag.pfad.to_lowercase().hash(&mut h);
+    eintrag.icon.hash(&mut h);
+    crate::config::config_pfad().with_file_name("icons").join(format!("{:016x}.icon", h.finish()))
+}
+
+fn cache_lesen(eintrag: &crate::config::AppEintrag) -> Option<Icon> {
+    let daten = std::fs::read(cache_datei(eintrag)).ok()?;
+    if daten.len() < 12 || &daten[..4] != b"QIC1" {
+        return None;
+    }
+    let zahl = |i: usize| u32::from_le_bytes([daten[i], daten[i + 1], daten[i + 2], daten[i + 3]]) as i32;
+    let (breite, hoehe) = (zahl(4), zahl(8));
+    if breite <= 0 || hoehe <= 0 || breite > 512 || hoehe > 512 || daten.len() != 12 + (breite * hoehe * 4) as usize {
+        return None;
+    }
+    let pixel = daten[12..].chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    Some(Icon { breite, hoehe, pixel })
+}
+
+fn cache_schreiben(eintrag: &crate::config::AppEintrag, icon: &Icon) {
+    let datei = cache_datei(eintrag);
+    if let Some(ordner) = datei.parent() {
+        let _ = std::fs::create_dir_all(ordner);
+    }
+    let mut daten = Vec::with_capacity(12 + icon.pixel.len() * 4);
+    daten.extend_from_slice(b"QIC1");
+    daten.extend_from_slice(&(icon.breite as u32).to_le_bytes());
+    daten.extend_from_slice(&(icon.hoehe as u32).to_le_bytes());
+    for p in &icon.pixel {
+        daten.extend_from_slice(&p.to_le_bytes());
+    }
+    let _ = std::fs::write(datei, daten);
+}
+
+/// Ist das gespeicherte Icon alt (oder fehlt es)? Dann sollte es aufgefrischt werden.
+pub fn cache_veraltet(eintrag: &crate::config::AppEintrag) -> bool {
+    if eintrag.ist_trenner() {
+        return false;
+    }
+    std::fs::metadata(cache_datei(eintrag))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|zeit| zeit.elapsed().ok())
+        .is_none_or(|alter| alter > CACHE_ALTER)
+}
+
+// ── Kaputte Pfade nach App-Updates reparieren ──────────────
+//
+// Manche Programme (z. B. Discord und andere "Squirrel"-Apps) installieren jede Version in
+// einen eigenen Ordner: ...\app-1.0.9\Discord.exe → nach dem Update ...\app-1.0.10\Discord.exe.
+// Der alte Pfad gibt's dann nicht mehr. Wir suchen den neuesten passenden Ordner daneben.
+
+/// Ist ein Ordnername eine Versionsnummer? ("app-1.2.3", "1.2.3", "v2.0")
+fn versions_teile(name: &str) -> Option<(String, Vec<u32>)> {
+    let start = name.find(|c: char| c.is_ascii_digit())?;
+    let (vorne, rest) = name.split_at(start);
+    if !(vorne.is_empty() || vorne.eq_ignore_ascii_case("app-") || vorne.eq_ignore_ascii_case("v")) {
+        return None;
+    }
+    let zahlen: Vec<u32> = rest.split('.').map(|t| t.parse().ok()).collect::<Option<_>>()?;
+    (zahlen.len() >= 2).then(|| (vorne.to_lowercase(), zahlen))
+}
+
+/// Liegt der Pfad in einem Versions-Ordner? (Dann kann er nach einem Update ungültig werden.)
+pub fn ist_versioniert(pfad: &str) -> bool {
+    std::path::Path::new(pfad)
+        .components()
+        .any(|k| versions_teile(&k.as_os_str().to_string_lossy()).is_some())
+}
+
+/// Findet für einen nicht mehr vorhandenen Pfad die neueste Version im Ordner daneben
+pub fn pfad_reparieren(pfad: &str) -> Option<String> {
+    use std::path::{Path, PathBuf};
+    let alt = Path::new(pfad);
+    let teile: Vec<_> = alt.components().collect();
+    // Den (letzten) Versions-Ordner im Pfad suchen
+    let stelle = teile.iter().rposition(|k| versions_teile(&k.as_os_str().to_string_lossy()).is_some())?;
+    let (art, _) = versions_teile(&teile[stelle].as_os_str().to_string_lossy())?;
+    let eltern: PathBuf = teile[..stelle].iter().collect();
+    let rest: PathBuf = teile[stelle + 1..].iter().collect();
+    // Alle Geschwister-Ordner derselben Art, neueste Version zuerst
+    let mut kandidaten: Vec<(Vec<u32>, PathBuf)> = std::fs::read_dir(&eltern)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            let (a, zahlen) = versions_teile(&name)?;
+            (a == art).then(|| (zahlen, e.path().join(&rest)))
+        })
+        .filter(|(_, p)| p.exists())
+        .collect();
+    kandidaten.sort_by(|a, b| b.0.cmp(&a.0));
+    kandidaten.into_iter().next().map(|(_, p)| p.to_string_lossy().to_string())
 }
 
 /// Lädt ein beliebiges Bild als Icon (PNG, JPG, ICO, EXE ...) — über die Vorschaubild-Funktion
@@ -103,7 +229,11 @@ pub fn lade_bild(pfad: &str) -> Option<Icon> {
 
 /// Lädt das Icon zu einem Pfad in voller Größe (bis 256 px).
 /// Zum Anzeigen danach mit `verkleinern` auf die Dock-Größe bringen.
+/// Wurde seit dem letzten Aufräumen ein Icon von Windows geholt? (siehe dock.rs: Speicher aufräumen)
+pub static NEU_GELADEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn lade_icon(pfad: &str) -> Option<Icon> {
+    NEU_GELADEN.store(true, std::sync::atomic::Ordering::Relaxed);
     unsafe {
         let handle = hole_explorer_icon(pfad)
             .or_else(|| hole_grosses_icon(pfad, 256))

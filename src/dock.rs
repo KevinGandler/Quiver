@@ -168,6 +168,10 @@ thread_local! {
 
 /// Timer (Steuerfenster): während des Windows-Drag & Drops weiter Bilder malen
 const TIMER_ZIEH_BILD: usize = 12;
+/// Timer (Steuerfenster): nach dem Laden von Icons kurz warten, dann Speicher aufräumen
+const TIMER_SPEICHER: usize = 13;
+/// Timer (Steuerfenster): alte Icons im Zwischenspeicher nach und nach frisch holen
+const TIMER_ICONS: usize = 14;
 
 /// Das Bild im Speicher, in das wir malen (wird wiederverwendet)
 struct Puffer {
@@ -425,6 +429,8 @@ pub fn starte() -> Result<(), String> {
 
         // Update-Prüfung: nicht gleich beim Start (da hat der PC genug zu tun), sondern nach 20 s
         SetTimer(steuer, TIMER_UPDATE, 20_000, None);
+        // Icons kommen beim Start aus dem Zwischenspeicher. Nach 30 s werden alte aufgefrischt.
+        SetTimer(steuer, TIMER_ICONS, 30_000, None);
     }
     Ok(())
 }
@@ -499,7 +505,20 @@ unsafe fn dock_fenster() -> HWND {
 /// Liest die Config (neu) ein: legt neue Docks an, entfernt gelöschte, übernimmt Änderungen.
 /// Schon geladene Icons und ihre Animationen werden wiederverwendet.
 fn config_neu_laden(erster_start: bool) {
-    let config = config::lade();
+    let mut config = config::lade();
+    // Pfade, die es nach einem App-Update nicht mehr gibt, gleich reparieren
+    let mut repariert = false;
+    for app in config.docks.iter_mut().flat_map(|d| d.apps.iter_mut()) {
+        if app.pfad.contains(":\\") && !Path::new(&app.pfad).exists() {
+            if let Some(neu) = icons::pfad_reparieren(&app.pfad) {
+                app.pfad = neu;
+                repariert = true;
+            }
+        }
+    }
+    if repariert {
+        config::speichere(&config);
+    }
 
     mit_zustand(|z| {
         let mut alte_docks = std::mem::take(&mut z.docks);
@@ -699,7 +718,8 @@ fn laufend_aktualisieren() {
 /// Alle Icons ploppen nacheinander auf (beim Start und beim Einblenden)
 fn aufploppen(dock: &mut Dock) {
     for (i, app) in dock.apps.iter_mut().enumerate() {
-        app.da = Feder::neu(-0.15 * i as f32);
+        // Kurz nacheinander — aber auch bei vielen Icons insgesamt höchstens ~0,4 s Verzögerung
+        app.da = Feder::neu((-0.05 * i as f32).max(-0.4));
     }
 }
 
@@ -944,6 +964,13 @@ pub fn naechstes_bild() {
                 let umfeld = umfeld_fuer(z, i);
                 let andere: Vec<(usize, Rechteck)> = flaechen.iter().filter(|(k, _)| *k != i).copied().collect();
                 bild_malen(&mut z.docks[i], &andere, &umfeld);
+            }
+        }
+        // Wurden Icons geladen und ist jetzt alles zur Ruhe gekommen? → in 2 s Speicher aufräumen
+        if z.docks.iter().all(|d| !d.laeuft) && icons::NEU_GELADEN.load(std::sync::atomic::Ordering::Relaxed) {
+            let steuer = STEUER.with(|s| s.get());
+            unsafe {
+                SetTimer(steuer, TIMER_SPEICHER, 2000, None);
             }
         }
     });
@@ -1576,7 +1603,37 @@ fn arbeitsordner(pfad: &str) -> Option<Vec<u16>> {
 
 /// Startet eine App (EXE, Verknüpfung, Ordner, Store-App ... alles, was Windows "öffnen" kann).
 fn starte_app(pfad: &str) {
+    // Gibt's die Datei nicht mehr (z. B. App hat sich in einen neuen Versions-Ordner
+    // aktualisiert)? Dann die neue Version suchen und im Dock gleich mit ausbessern.
+    if pfad.contains(":\\") && !Path::new(pfad).exists() {
+        if let Some(neu) = icons::pfad_reparieren(pfad) {
+            mit_zustand(|z| {
+                pfade_ersetzen(z, pfad, &neu);
+                speichern(z);
+            });
+            starte_mit(&neu, None, false);
+            return;
+        }
+    }
     starte_mit(pfad, None, false);
+}
+
+/// Einen alten Pfad in allen Docks durch einen neuen ersetzen (Icon + "läuft"-Erkennung neu)
+fn pfade_ersetzen(z: &mut Zustand, alt: &str, neu: &str) {
+    for dock in z.docks.iter_mut() {
+        let mut geaendert = false;
+        for app in dock.apps.iter_mut().filter(|a| a.eintrag.pfad.eq_ignore_ascii_case(alt)) {
+            app.eintrag.pfad = neu.to_string();
+            app.ziel = laufend::ziel_von(neu);
+            app.gross = icons::lade_fuer(&app.eintrag);
+            app.normal = None;
+            geaendert = true;
+        }
+        if geaendert {
+            dock.skaliert_fuer = 0.0;
+            dock.wecken();
+        }
+    }
 }
 
 /// Startet eine App — optional mit Dateien/Argumenten und optional als Administrator.
@@ -2425,6 +2482,48 @@ unsafe extern "system" fn steuer_ereignis(fenster: HWND, nachricht: u32, w: WPAR
                     "Klick hier (oder Rechtsklick aufs Tray-Symbol), um die neue Version herunterzuladen.",
                 );
             }
+            0
+        }
+        // Speicher aufräumen: Windows legt beim Icon-Laden für jedes Icon große Zwischenspeicher
+        // in UNSEREM Prozess an (alle Größen bis 256 px) — die brauchen wir danach nicht mehr.
+        // Wir sagen Windows: "Was gerade nicht benutzt wird, darf aus dem RAM raus."
+        WM_TIMER if w == TIMER_SPEICHER => {
+            KillTimer(fenster, TIMER_SPEICHER);
+            if mit_zustand(|z| z.docks.iter().all(|d| !d.laeuft)).unwrap_or(false) {
+                icons::NEU_GELADEN.store(false, std::sync::atomic::Ordering::Relaxed);
+                use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+                SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+            }
+            0
+        }
+        // Ein veraltetes Icon frisch von Windows holen (eins pro Tick, damit nichts ruckelt)
+        WM_TIMER if w == TIMER_ICONS => {
+            thread_local! {
+                // Schon versucht (in dieser Runde) — damit ein Icon, das es nicht gibt, nicht alle blockiert
+                static VERSUCHT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+            }
+            let noch_mehr = mit_zustand(|z| {
+                for dock in z.docks.iter_mut() {
+                    let offen = dock.apps.iter().position(|a| {
+                        icons::cache_veraltet(&a.eintrag) && !VERSUCHT.with(|v| v.borrow().contains(&a.eintrag.pfad))
+                    });
+                    if let Some(k) = offen {
+                        let app = &mut dock.apps[k];
+                        VERSUCHT.with(|v| v.borrow_mut().push(app.eintrag.pfad.clone()));
+                        if let Some(neu) = icons::lade_fuer_frisch(&app.eintrag) {
+                            app.gross = Some(neu);
+                            app.normal = None;
+                            dock.skaliert_fuer = 0.0;
+                            dock.wecken();
+                        }
+                        return true;
+                    }
+                }
+                VERSUCHT.with(|v| v.borrow_mut().clear()); // Runde fertig
+                false
+            })
+            .unwrap_or(false);
+            SetTimer(fenster, TIMER_ICONS, if noch_mehr { 300 } else { 60 * 60 * 1000 }, None);
             0
         }
         WM_TIMER if w == TIMER_ZIEH_BILD => {

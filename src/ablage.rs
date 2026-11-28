@@ -256,7 +256,9 @@ unsafe fn shell_eintrag_pfad(ganz: *const ITEMIDLIST) -> Option<String> {
     if let Some(d) = datei.filter(|d| Path::new(d).exists()) {
         return Some(d);
     }
-    if let Some(z) = ziel.filter(|z| Path::new(z).is_file()) {
+    // Echte EXE — außer sie liegt in einem Versions-Ordner (z. B. ...\app-1.2.3\) und es gibt
+    // eine App-Kennung: Dann lieber die Kennung, die überlebt auch Updates der App.
+    if let Some(z) = ziel.filter(|z| Path::new(z).is_file() && !(crate::icons::ist_versioniert(z) && kennung.is_some())) {
         return Some(z);
     }
     if let Some(n) = analyse.as_deref().and_then(startmenue_pfad) {
@@ -524,4 +526,19 @@ unsafe fn ziehbild_setzen(daten: *mut c_void, icon: &crate::icons::Icon) {
         }
     }
     freigeben(helfer);
+}
+
+/// Wohin zeigt ein Startmenü-Eintrag wie "shell:AppsFolder\\Kennung"? (Pfad zur EXE, falls es eine gibt)
+pub fn startmenue_ziel(pfad: &str) -> Option<String> {
+    use windows_sys::Win32::UI::Shell::SHParseDisplayName;
+    let breit: Vec<u16> = pfad.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let mut adresse: *mut ITEMIDLIST = null_mut();
+        if SHParseDisplayName(breit.as_ptr(), null_mut(), &mut adresse, 0, null_mut()) < 0 || adresse.is_null() {
+            return None;
+        }
+        let ziel = eigenschaft(adresse, &LINK_ZIEL);
+        ILFree(adresse);
+        ziel.filter(|z| z.to_lowercase().ends_with(".exe"))
+    }
 }
