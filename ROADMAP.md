@@ -26,6 +26,7 @@
 - [x] 0.19 Update-Prüfung bei jedem Start + Hinweis oben rechts, Icon + Name in der EXE (Task-Manager, Autostart), Eintrag in Windows „Installierte Apps“ zum Deinstallieren
 - [x] 0.19.1 Einstellungsfenster: Größe frei ziehbar, Maximieren (auch per Doppelklick), responsive
 - [x] 0.19.2 Updates mit einem Klick automatisch installieren (Download, EXE tauschen, Neustart)
+- [x] 0.19.3 Ziehen: keine schrumpfenden Icons, kein Flackern beim Umsortieren; Reiter beim Größenändern; Absturz-Schutz
 
 ## Als Nächstes
 

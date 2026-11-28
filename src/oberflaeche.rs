@@ -311,11 +311,16 @@ pub fn segmente(ui: &mut egui::Ui, id: egui::Id, namen: &[String], aktuell: usiz
         })
         .collect();
 
-    // Gleitende Markierung
-    let ziel = knoepfe.get(aktuell).copied().unwrap_or(rahmen);
-    let links = ui.ctx().animate_value_with_time(id.with("x"), ziel.left(), 0.2);
-    let breite = ui.ctx().animate_value_with_time(id.with("b"), ziel.width(), 0.2);
-    let markierung = Rect::from_min_size(Pos2::new(links, ziel.top()), Vec2::new(breite, ziel.height()));
+    // Gleitende Markierung. Animiert wird die NUMMER des Knopfs (nicht die Pixel-Position) —
+    // so bleibt sie auch beim Vergrößern/Verkleinern des Fensters genau auf ihrem Knopf.
+    let n = knoepfe.len().max(1);
+    let stelle = ui.ctx().animate_value_with_time(id.with("stelle"), aktuell.min(n - 1) as f32, 0.2).clamp(0.0, (n - 1) as f32);
+    let (unten, oben) = (stelle.floor() as usize, stelle.ceil() as usize);
+    let anteil = stelle - stelle.floor();
+    let (a, b) = (knoepfe.get(unten).copied().unwrap_or(rahmen), knoepfe.get(oben).copied().unwrap_or(rahmen));
+    let links = egui::lerp(a.left()..=b.left(), anteil);
+    let breite = egui::lerp(a.width()..=b.width(), anteil);
+    let markierung = Rect::from_min_size(Pos2::new(links, a.top()), Vec2::new(breite, a.height()));
     p.rect_filled(markierung, CornerRadius::same(7), AKZENT);
 
     let mut gewaehlt = None;
@@ -382,7 +387,10 @@ pub fn reiter(ui: &mut egui::Ui, id: egui::Id, namen: &[&str], aktuell: usize) -
     let feld = |i: usize| {
         Rect::from_min_size(Pos2::new(rahmen.left() + 4.0 + i as f32 * feld_b, rahmen.top() + 4.0), Vec2::new(feld_b, rahmen.height() - 8.0))
     };
-    let x = ui.ctx().animate_value_with_time(id.with("x"), feld(aktuell).left(), 0.22);
+    // Animiert wird die Nummer des Reiters, nicht die Pixel-Position → beim Ziehen am
+    // Fensterrand bleibt die Markierung genau auf ihrem Reiter
+    let stelle = ui.ctx().animate_value_with_time(id.with("stelle"), aktuell as f32, 0.22);
+    let x = rahmen.left() + 4.0 + stelle * feld_b;
     let markierung = Rect::from_min_size(Pos2::new(x, rahmen.top() + 4.0), feld(0).size());
     p.rect_filled(markierung, CornerRadius::same(9), deckkraft(AKZENT, 0.22));
     p.rect_stroke(markierung, CornerRadius::same(9), Stroke::new(1.0, deckkraft(AKZENT, 0.55)), StrokeKind::Inside);

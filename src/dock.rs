@@ -597,6 +597,12 @@ fn config_neu_laden(erster_start: bool) {
                 dock.skaliert_fuer = 0.0; // anderer Zoom → andere Vergrößerungs-Icons
             }
             dock.geaendert_um = Instant::now();
+            // Die App-Liste wird gleich neu aufgebaut → ein angefangenes Ziehen/Drücken passt
+            // dann nicht mehr zu den Nummern. Abbrechen (sonst landet es bei der falschen App).
+            if dock.ziehen.as_ref().is_some_and(|z| !z.windows) {
+                dock.ziehen = None;
+                dock.gedrueckt = None;
+            }
             dock.kante = dc.kante;
             dock.position = dc.position;
             dock.fixiert = dc.fixiert;
@@ -1004,13 +1010,29 @@ fn grund_mitten(dock: &Dock, mitte_u: f32) -> Vec<f32> {
         .collect()
 }
 
-/// Über welchem Platz ist die Maus? (fürs Umsortieren) — der Eintrag, dessen Mitte am nächsten ist
-fn platz_unter(dock: &Dock, u: f32, mitte_u: f32, hoechster: usize) -> usize {
-    grund_mitten(dock, mitte_u)
-        .iter()
-        .enumerate()
-        .min_by(|(_, a), (_, b)| (*a - u).abs().total_cmp(&(*b - u).abs()))
-        .map_or(0, |(i, _)| i.min(hoechster))
+/// Beim Umsortieren: An welche Stelle gehört das gezogene Icon (Nummer `gezogen`), wenn die
+/// Maus bei `u` ist? Für jede mögliche Stelle wird ausgerechnet, wo der Platz dann wäre — der
+/// nächste gewinnt. Das hängt NICHT davon ab, wo das Icon gerade steht → kein Hin- und
+/// Herspringen (z. B. neben schmaleren Trennlinien).
+fn ziel_platz(dock: &Dock, u: f32, mitte_u: f32, gezogen: usize) -> usize {
+    let (g, a) = (dock.groesse.wert, dock.abstand_px());
+    let breite = |app: &DockApp| if app.eintrag.ist_trenner() { g * TRENNER_BREITE } else { g };
+    let Some(selbst) = dock.apps.get(gezogen) else { return gezogen };
+    let w_selbst = breite(selbst);
+    let andere: Vec<f32> = dock.apps.iter().enumerate().filter(|(k, _)| *k != gezogen).map(|(_, x)| breite(x)).collect();
+    let laenge = andere.iter().sum::<f32>() + w_selbst + andere.len() as f32 * a;
+    let mut davor = mitte_u - laenge / 2.0; // Anfang des Platzes, wenn das Icon an Stelle i steht
+    let mut beste = (0, f32::MAX);
+    for i in 0..=andere.len() {
+        let abstand = (u - (davor + w_selbst / 2.0)).abs();
+        if abstand < beste.1 {
+            beste = (i, abstand);
+        }
+        if let Some(w) = andere.get(i) {
+            davor += w + a;
+        }
+    }
+    beste.0
 }
 
 /// Wie viele Einträge liegen VOR der Stelle `u`? (= wohin etwas Neues eingefügt wird)
@@ -1122,7 +1144,9 @@ fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: &lage::Umfe
     let weg = dock.versteckt.wert.clamp(0.0, 1.05) * (dock.lage_w.wert + bg_dicke + 6.0 * dock.skalierung);
     let kante = dock.lage_w.wert - weg; // Abstand zur Bildschirmkante
     let ueber_icon = dock.apps.iter().filter_map(|a| a.rect).any(|r| r.enthaelt(mu, mw));
-    let maus_drin = dock.zeigen && dock.ablage.is_none() && !ziehen_aktiv && dock.verschieben.is_none() && (dock.bg.enthaelt(mu, mw) || ueber_icon);
+    // Auch beim Umsortieren bleibt die Vergrößerung an — sonst schrumpfen alle Icons, sobald man
+    // eins anfasst. (Ist es aus dem Dock gezogen, ist die Maus ja ohnehin nicht mehr drin.)
+    let maus_drin = dock.zeigen && dock.ablage.is_none() && dock.verschieben.is_none() && (dock.bg.enthaelt(mu, mw) || ueber_icon);
 
     // ── Federn der Icons ───────────────────────────────────
     let zoom_max = dock.e.hover_zoom;
@@ -1458,7 +1482,8 @@ fn zeichnen(dock: &mut Dock, achse: &Achse, g: f32, kante: f32, ausloeser: Recht
     // 3) Gezogenes Icon: folgt der Maus, leicht angehoben, verblasst wenn es rausgezogen wird
     if let Some(z) = dock.ziehen.as_ref().filter(|z| z.aktiv) {
         if let Some(app) = dock.apps.get(z.index) {
-            let groesse = g * 1.08;
+            // So groß wie sein Platz gerade (mit Vergrößerung), ein kleines bisschen größer = "angehoben"
+            let groesse = g * app.zoom.wert.max(1.0) * 1.04;
             let r = Rechteck { x: z.u.wert - groesse / 2.0, y: kante + dock.innen_px() + g * 0.12, b: groesse, h: groesse };
             // über einem anderen Dock nur halb verblassen (es wird ja verschoben, nicht gelöscht)
             let verblassen = if z.ziel_dock.is_some() { 0.45 } else { 0.7 };
@@ -1774,8 +1799,7 @@ unsafe fn maus_bewegt_im_dock(fenster: HWND, l: LPARAM) {
 
         let (x, y) = maus_schirm(dock, l);
         let (u, _) = dock.achse().zu_dock(x, y);
-        let mitte_u = dock.bg.x + dock.bg.b / 2.0;
-        let platz = dock.apps.len().checked_sub(1).map(|hoechster| platz_unter(dock, u, mitte_u, hoechster));
+        let platz = dock.ziehen.as_ref().map(|z| ziel_platz(dock, u, dock.lage_u.wert, z.index));
 
         if let Some(z) = dock.ziehen.as_mut() {
             if !z.aktiv && ((x - z.start.0).abs() > 6.0 || (y - z.start.1).abs() > 6.0) {
@@ -1783,8 +1807,8 @@ unsafe fn maus_bewegt_im_dock(fenster: HWND, l: LPARAM) {
                 dock.gedrueckt = None;
             }
             // Umsortieren: Icon an den Platz unter der Maus schieben → die anderen gleiten zur Seite
-            if z.aktiv && z.raus.wert < 0.5 {
-                if let Some(neu) = platz.filter(|&p| p != z.index) {
+            if z.aktiv && z.raus.wert < 0.5 && z.index < dock.apps.len() {
+                if let Some(neu) = platz.filter(|&p| p != z.index && p < dock.apps.len()) {
                     let alt = z.index;
                     z.index = neu;
                     let app = dock.apps.remove(alt);
@@ -1942,6 +1966,9 @@ unsafe fn maus_losgelassen(fenster: HWND, l: LPARAM) {
         }
         let dock = &mut z.docks[quelle];
 
+        if zieh.index >= dock.apps.len() {
+            return NachLoslassen::Nichts; // Liste hat sich inzwischen geändert (z. B. neu geladen)
+        }
         if zieh.raus.wert > 0.5 {
             let app = dock.apps.remove(zieh.index);
             dock.neu_ordnen = true;
