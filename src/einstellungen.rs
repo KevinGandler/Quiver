@@ -64,6 +64,13 @@ enum Seite {
     Allgemein,
 }
 
+/// Stand eines automatischen Updates
+#[derive(Clone)]
+enum Installation {
+    Laeuft(f32), // Fortschritt beim Herunterladen 0..1
+    Fehler(String),
+}
+
 /// Die Reiter auf der Seite eines Docks
 #[derive(Clone, Copy, PartialEq)]
 enum Reiter {
@@ -132,6 +139,8 @@ struct EinstellungsApp {
     maximiert: bool,   // Fenster gerade maximiert? (dann ohne runde Ecken)
     fenster_hoehe: f32, // für die Höhe der Vorschau
     update: Arc<Mutex<Option<update::Stand>>>, // Ergebnis der Update-Prüfung (None = nie geprüft)
+    installation: Arc<Mutex<Option<Installation>>>, // läuft gerade ein automatisches Update?
+    titel_links: f32, // linker Rand von Schild + Fensterknöpfen (dort darf der Seitenkopf nicht hin)
     lage_anim: Weich,            // Position entlang der Kante in der Vorschau (weich)
 }
 
@@ -162,6 +171,8 @@ impl EinstellungsApp {
             maximiert: false,
             fenster_hoehe: 700.0,
             update: Arc::new(Mutex::new(None)),
+            installation: Arc::new(Mutex::new(None)),
+            titel_links: 0.0,
             lage_anim: Weich::default(),
         };
         app.einblenden.setze(0.0);
@@ -192,6 +203,51 @@ impl EinstellungsApp {
 
     fn update_stand(&self) -> Option<update::Stand> {
         self.update.lock().ok().and_then(|s| s.clone())
+    }
+
+    fn installation_stand(&self) -> Option<Installation> {
+        self.installation.lock().ok().and_then(|s| s.clone())
+    }
+
+    /// Update automatisch installieren: herunterladen, EXE austauschen, Quiver neu starten.
+    /// Klappt das nicht (z. B. keine Schreibrechte), wird stattdessen die Download-Seite geöffnet.
+    fn update_installieren(&self, ctx: &egui::Context, neu: update::NeueVersion) {
+        if matches!(self.installation_stand(), Some(Installation::Laeuft(_))) {
+            return; // läuft schon
+        }
+        if neu.datei.is_none() {
+            update::seite_oeffnen(&neu);
+            return;
+        }
+        let stand = self.installation.clone();
+        let ctx = ctx.clone();
+        if let Ok(mut s) = stand.lock() {
+            *s = Some(Installation::Laeuft(0.0));
+        }
+        std::thread::spawn(move || {
+            let fortschritt = {
+                let stand = stand.clone();
+                let ctx = ctx.clone();
+                move |p: f32| {
+                    if let Ok(mut s) = stand.lock() {
+                        *s = Some(Installation::Laeuft(p));
+                    }
+                    ctx.request_repaint();
+                }
+            };
+            match update::installieren(&neu, fortschritt) {
+                // Die neue Version übernimmt jetzt: Sie beendet das alte Quiver (samt diesem
+                // Fenster) und öffnet die Einstellungen danach wieder
+                Ok(()) => {}
+                Err(fehler) => {
+                    if let Ok(mut s) = stand.lock() {
+                        *s = Some(Installation::Fehler(fehler));
+                    }
+                    update::seite_oeffnen(&neu);
+                }
+            }
+            ctx.request_repaint();
+        });
     }
 
     /// Das gerade gewählte Dock
@@ -261,24 +317,39 @@ impl EinstellungsApp {
         let maximieren = schliessen.translate(Vec2::new(-44.0, 0.0));
         let minimieren = maximieren.translate(Vec2::new(-44.0, 0.0));
 
-        // Update gefunden? → kleines Schild links neben "Minimieren" (Klick = Download-Seite)
+        // Update gefunden? → kleines Schild links neben "Minimieren". Klick = automatisch installieren.
+        self.titel_links = minimieren.left();
         let neu = match self.update_stand() {
             Some(update::Stand::Neu(v)) => Some(v),
             _ => None,
         };
         let da = ui.ctx().animate_bool_with_time(egui::Id::unique("update_schild"), neu.is_some(), 0.35);
         if let (Some(v), true) = (&neu, da > 0.0) {
-            let text = format!("Update {} verfügbar", v.version);
+            let installation = self.installation_stand();
+            let (text, farbe, tipp) = match &installation {
+                Some(Installation::Laeuft(p)) if *p > 0.0 => {
+                    (format!("Wird installiert … {:.0} %", p * 100.0), o::AKZENT, "Bitte kurz warten — Quiver startet gleich neu".to_string())
+                }
+                Some(Installation::Laeuft(_)) => ("Wird installiert …".to_string(), o::AKZENT, "Bitte kurz warten — Quiver startet gleich neu".to_string()),
+                Some(Installation::Fehler(f)) => ("Update fehlgeschlagen".to_string(), o::ROT, format!("{f} — Klick öffnet die Download-Seite")),
+                None => (format!("Update {} installieren", v.version), o::AKZENT, "Lädt die neue Version und startet Quiver neu".to_string()),
+            };
             let schrift = egui::FontId::proportional(13.0);
             let breite = ui.painter().layout_no_wrap(text.clone(), schrift.clone(), o::TEXT).size().x + 34.0;
             let rect = Rect::from_min_size(
                 Pos2::new(minimieren.left() - 10.0 - breite + (1.0 - da) * 12.0, minimieren.top()),
                 Vec2::new(breite, knopf_groesse.y),
             );
+            self.titel_links = rect.left();
             let a = ui.interact(rect, egui::Id::unique("update_schild_klick"), Sense::click());
             let t = o::hover_anim(ui.ctx(), a.id, a.hovered());
             let p = ui.painter();
-            p.rect_filled(rect, CornerRadius::same(15), o::deckkraft(o::mische(o::AKZENT, o::AKZENT_2, t), (0.85 + 0.15 * t) * da));
+            p.rect_filled(rect, CornerRadius::same(15), o::deckkraft(o::mische(farbe, o::AKZENT_2, t * 0.6), (0.85 + 0.15 * t) * da));
+            // Fortschrittsbalken im Schild
+            if let Some(Installation::Laeuft(fortschritt)) = installation {
+                let balken = Rect::from_min_size(rect.min, Vec2::new(rect.width() * fortschritt, rect.height()));
+                p.rect_filled(balken, CornerRadius::same(15), o::deckkraft(Color32::WHITE, 0.18 * da));
+            }
             // Pfeil nach unten (= herunterladen)
             let m = Pos2::new(rect.left() + 16.0, rect.center().y);
             let strich = Stroke::new(1.7, o::deckkraft(Color32::WHITE, da));
@@ -286,8 +357,12 @@ impl EinstellungsApp {
             p.line_segment([m + Vec2::new(-4.0, 1.0), m + Vec2::new(0.0, 5.0)], strich);
             p.line_segment([m + Vec2::new(4.0, 1.0), m + Vec2::new(0.0, 5.0)], strich);
             p.text(Pos2::new(rect.left() + 27.0, rect.center().y), egui::Align2::LEFT_CENTER, text, schrift, o::deckkraft(Color32::WHITE, da));
-            if a.on_hover_text("Download-Seite auf GitHub öffnen").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                update::seite_oeffnen(v);
+            if a.on_hover_text(tipp).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                match installation {
+                    Some(Installation::Fehler(_)) => update::seite_oeffnen(v),
+                    Some(Installation::Laeuft(_)) => {}
+                    None => self.update_installieren(ui.ctx(), v.clone()),
+                }
             }
         }
 
@@ -902,6 +977,7 @@ impl EinstellungsApp {
         });
         let stand = self.update_stand();
         let mut jetzt_pruefen = false;
+        let mut installieren = None;
         o::karte(ui, "Updates", |ui| {
             o::schalter(
                 ui,
@@ -926,8 +1002,8 @@ impl EinstellungsApp {
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some(update::Stand::Neu(v)) = &stand {
-                        if o::knopf(ui, "Herunterladen", o::AKZENT).clicked() {
-                            update::seite_oeffnen(v);
+                        if o::knopf(ui, "Jetzt installieren", o::AKZENT).clicked() {
+                            installieren = Some(v.clone());
                         }
                     }
                     let laeuft = matches!(stand, Some(update::Stand::Pruefe));
@@ -941,6 +1017,9 @@ impl EinstellungsApp {
         });
         if jetzt_pruefen {
             self.update_pruefen(ui.ctx());
+        }
+        if let Some(neu) = installieren {
+            self.update_installieren(ui.ctx(), neu);
         }
         if autostart != self.autostart {
             // Direkt in die Registry schreiben (gehört nicht in die config.toml)
@@ -1173,9 +1252,10 @@ impl eframe::App for EinstellungsApp {
             match self.seite {
                 Seite::Dock => {
                     // Fester Teil: Kopf, Vorschau, Reiter — darunter scrollt nur der Inhalt
-                    egui::Frame::new().inner_margin(egui::Margin { right: 82, ..Default::default() }).show(ui, |ui| {
-                        self.dock_kopf(ui);
-                    });
+                    // Rechts Platz lassen für Update-Schild + Fensterknöpfe (die liegen auf gleicher Höhe)
+                    let frei = (ui.max_rect().right() - self.titel_links + 12.0).clamp(0.0, 500.0);
+                    let breite = (ui.available_width() - frei).max(220.0);
+                    ui.allocate_ui(Vec2::new(breite, 0.0), |ui| self.dock_kopf(ui));
                     egui::Frame::new().inner_margin(rand_rechts).show(ui, |ui| {
                         self.vorschau(ui);
                         let namen: Vec<&str> = Reiter::ALLE.iter().map(|r| r.name()).collect();

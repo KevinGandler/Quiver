@@ -158,8 +158,10 @@ struct Ziehen {
 
 /// Läuft gerade ein Windows-Drag & Drop, das in einem unserer Docks angefangen hat?
 struct WindowsZiehen {
-    quelle: HWND,  // Dock, aus dem das Icon kommt
-    zurueck: bool, // wurde wieder auf ein Dock gelassen, das es nicht aufnimmt → Icon bleibt
+    quelle: HWND,        // Dock, aus dem das Icon kommt
+    index: usize,        // ... an welcher Stelle es dort steht
+    eintrag: AppEintrag, // ... mit Name + eigenem Icon (wandert mit ins andere Dock)
+    zurueck: bool,       // bleibt im Quell-Dock (zurückgelegt oder Ziel voll) → dort nicht löschen
 }
 
 thread_local! {
@@ -1700,21 +1702,26 @@ unsafe fn maus_bewegt(fenster: HWND, l: LPARAM) {
     // Icon aus ALLEN Docks rausgezogen? Dann übernimmt das Windows-Drag & Drop
     // (→ Desktop, Explorer-Ordner, ...). Trennlinien sind keine Dateien → die nicht.
     let starten = mit_dock(fenster, |dock| {
-        let z = dock.ziehen.as_mut().filter(|z| z.aktiv && !z.windows && z.raus.wert > 0.5 && z.ziel_dock.is_none())?;
+        // Sobald es das eigene Dock verlässt — auch auf dem Weg zu einem anderen Dock. So
+        // verhält sich das Ziehen überall gleich: andere Docks machen eine Lücke auf, genau wie
+        // beim Reinziehen aus dem Explorer.
+        let z = dock.ziehen.as_mut().filter(|z| z.aktiv && !z.windows && z.raus.wert > 0.5)?;
         let app = dock.apps.get(z.index).filter(|a| !a.eintrag.ist_trenner())?;
         z.windows = true;
-        Some((app.eintrag.pfad.clone(), app.normal.clone()))
+        Some((z.index, app.eintrag.clone(), app.normal.clone()))
     })
     .flatten();
-    if let Some((pfad, bild)) = starten {
-        windows_ziehen(fenster, &pfad, bild);
+    if let Some((index, eintrag, bild)) = starten {
+        windows_ziehen(fenster, index, eintrag, bild);
     }
 }
 
 /// Das Windows-Drag & Drop für ein rausgezogenes Icon. Wartet, bis losgelassen wurde.
-unsafe fn windows_ziehen(fenster: HWND, pfad: &str, bild: Option<Icon>) {
+unsafe fn windows_ziehen(fenster: HWND, index: usize, eintrag: AppEintrag, bild: Option<Icon>) {
     ReleaseCapture();
-    WINDOWS_ZIEHEN.with(|w| *w.borrow_mut() = Some(WindowsZiehen { quelle: fenster, zurueck: false }));
+    let pfad = eintrag.pfad.clone();
+    let pfad = pfad.as_str();
+    WINDOWS_ZIEHEN.with(|w| *w.borrow_mut() = Some(WindowsZiehen { quelle: fenster, index, eintrag, zurueck: false }));
     // Während Windows das Ziehen steuert, läuft unsere normale Schleife nicht → per Timer malen
     let steuer = STEUER.with(|s| s.get());
     SetTimer(steuer, TIMER_ZIEH_BILD, 15, None);
@@ -2021,9 +2028,22 @@ pub fn ablage_ueber(fenster: HWND, x: i32, y: i32, erlaubt: u32) -> u32 {
         let ist_quelle = WINDOWS_ZIEHEN.with(|w| w.borrow().as_ref().is_some_and(|w| w.quelle == fenster));
         let ablage = dock.ablage.as_mut()?;
         if ist_quelle {
-            // Zurück ins eigene Dock gezogen → einfach annehmen, das Icon bleibt dann wo es war
-            ablage.stelle = None;
+            // Zurück ins eigene Dock gezogen → Lücke an der neuen Stelle (= umsortieren).
+            // Das gezogene Icon selbst zählt dabei nicht mit.
+            let weg = WINDOWS_ZIEHEN.with(|w| w.borrow().as_ref().map(|w| w.index)).unwrap_or(usize::MAX);
+            let ohne = dock
+                .apps
+                .iter()
+                .enumerate()
+                .filter(|(k, a)| *k != weg && a.rect.is_some_and(|r| r.x + r.b / 2.0 < u))
+                .count();
+            let stelle = if ohne >= weg { ohne + 1 } else { ohne }; // Stelle in der ganzen Liste
+            let ablage = dock.ablage.as_mut()?;
             ablage.oeffnen = None;
+            if ablage.stelle != Some(stelle) {
+                ablage.stelle = Some(stelle);
+                dock.wecken();
+            }
             return Some(erlaubt & (ablage::EFFEKT_VERKNUEPFEN | ablage::EFFEKT_KOPIEREN));
         }
         let (stelle, oeffnen) = match ziel {
@@ -2072,13 +2092,31 @@ pub fn ablage_fallen(fenster: HWND, x: i32, y: i32, erlaubt: u32) -> u32 {
             });
         }
         if von_uns == Some(true) {
-            mit_dock(fenster, |d| {
-                d.ablage = None;
-                d.wecken();
+            // Im eigenen Dock losgelassen → an die neue Stelle verschieben
+            let weg = WINDOWS_ZIEHEN.with(|w| w.borrow().as_ref().map(|w| w.index)).unwrap_or(usize::MAX);
+            mit_zustand(|z| {
+                if let Some(d) = z.docks.iter_mut().find(|d| d.fenster == fenster) {
+                    let stelle = d.ablage.take().and_then(|a| a.stelle);
+                    d.luecke = Feder::neu(0.0);
+                    if let Some(stelle) = stelle.filter(|_| weg < d.apps.len()) {
+                        let ziel = if stelle > weg { stelle - 1 } else { stelle };
+                        let app = d.apps.remove(weg);
+                        d.apps.insert(ziel.min(d.apps.len()), app);
+                        d.neu_ordnen = true;
+                        // Das Ziehen merkt sich die neue Stelle (sonst würde es die falsche App zurückholen)
+                        if let Some(zieh) = d.ziehen.as_mut() {
+                            zieh.index = ziel.min(d.apps.len() - 1);
+                        }
+                    }
+                    d.wecken();
+                }
+                speichern(z);
             });
             return effekt;
         }
     }
+    // Kommt aus einem anderen Dock? Dann mit Name + eigenem Icon übernehmen
+    let quell_eintrag = WINDOWS_ZIEHEN.with(|w| w.borrow().as_ref().map(|w| w.eintrag.clone()));
     let ergebnis = mit_zustand(|z| {
         let i = z.docks.iter().position(|d| d.fenster == fenster)?;
         let platz = lage::max_icons(z.docks[i].kante, &z.docks[i].e, &umfeld_fuer(z, i));
@@ -2106,10 +2144,15 @@ pub fn ablage_fallen(fenster: HWND, x: i32, y: i32, erlaubt: u32) -> u32 {
                 dock.wackeln = Some(Instant::now());
                 break;
             }
-            let name = g.name.unwrap_or_else(|| {
-                Path::new(&g.pfad).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| g.pfad.clone())
-            });
-            let eintrag = AppEintrag { name, pfad: g.pfad, icon: None };
+            let eintrag = match quell_eintrag.clone().filter(|e| e.pfad.eq_ignore_ascii_case(&g.pfad)) {
+                Some(e) => e,
+                None => {
+                    let name = g.name.unwrap_or_else(|| {
+                        Path::new(&g.pfad).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| g.pfad.clone())
+                    });
+                    AppEintrag { name, pfad: g.pfad, icon: None }
+                }
+            };
             let vorlage = icons::lade_fuer(&eintrag);
             stelle = stelle.min(dock.apps.len());
             dock.apps.insert(stelle, DockApp::neu(eintrag, vorlage, false));
@@ -2395,7 +2438,7 @@ unsafe fn tray_menue(steuer: HWND) {
     let sichtbar = mit_zustand(|z| z.alle_sichtbar).unwrap_or(true);
     let mut eintraege = Vec::new();
     if let Some(neu) = crate::update::gefunden() {
-        eintraege.push((UPDATE, format!("\u{2B07}  Version {} herunterladen", neu.version)));
+        eintraege.push((UPDATE, format!("\u{2B07}  Update {} installieren …", neu.version)));
         eintraege.push((0, String::new()));
     }
     eintraege.extend([
@@ -2406,7 +2449,7 @@ unsafe fn tray_menue(steuer: HWND) {
     ]);
 
     match menue_zeigen(&stil_fuer(None), &eintraege) {
-        UPDATE => update_oeffnen(),
+        UPDATE => oeffne_einstellungen(), // dort oben rechts: Klick installiert
         EINSTELLUNGEN => oeffne_einstellungen(),
         UMSCHALTEN => {
             mit_zustand(alle_umschalten);

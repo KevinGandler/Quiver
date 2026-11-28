@@ -57,6 +57,15 @@ fn main() {
         return;
     }
 
+    // Gerade automatisch aktualisiert? Dann das alte Quiver beenden und aufräumen —
+    // danach ganz normal starten und die Einstellungen wieder öffnen.
+    let nach_update = argumente.iter().any(|a| a == "--nach-update");
+    if nach_update {
+        update::nach_update_aufraeumen();
+    } else {
+        update::reste_wegraeumen();
+    }
+
     // Läuft Quiver schon? Dann statt eines zweiten Docks die Einstellungen öffnen.
     if dock::laeuft_schon() {
         dock::oeffne_einstellungen();
@@ -82,6 +91,10 @@ fn main() {
     if let Err(fehler) = dock::starte() {
         eprintln!("Dock konnte nicht erstellt werden: {fehler}");
         return;
+    }
+    if nach_update {
+        std::thread::sleep(std::time::Duration::from_millis(300)); // altes Fenster ist sicher zu
+        dock::oeffne_einstellungen();
     }
 
     // Die Nachrichten-Schleife: das Herz jedes Windows-Programms. Zwei Betriebsarten:
