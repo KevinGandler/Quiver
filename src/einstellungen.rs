@@ -39,8 +39,9 @@ pub fn starte() {
     let optionen = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(TITEL)
-            .with_inner_size([840.0, 680.0])
-            .with_resizable(false)
+            .with_inner_size([900.0, 700.0])
+            .with_min_inner_size([760.0, 560.0])
+            .with_resizable(true) // Größe frei ziehbar + Vollbild (Maximieren)
             .with_icon(o::fenster_icon())
             .with_decorations(false) // eigene Titelleiste statt der Windows-Standardleiste
             .with_transparent(true), // damit die runden Fensterecken durchsichtig sind
@@ -128,6 +129,8 @@ struct EinstellungsApp {
     sicherung_meldung: Option<(String, bool)>, // Ergebnis von Export/Import (Text, ok?)
     warnung_um: Option<f64>,     // für die "Würde ein anderes Dock überdecken"-Meldung
     hatte_fokus: bool,
+    maximiert: bool,   // Fenster gerade maximiert? (dann ohne runde Ecken)
+    fenster_hoehe: f32, // für die Höhe der Vorschau
     update: Arc<Mutex<Option<update::Stand>>>, // Ergebnis der Update-Prüfung (None = nie geprüft)
     lage_anim: Weich,            // Position entlang der Kante in der Vorschau (weich)
 }
@@ -156,6 +159,8 @@ impl EinstellungsApp {
             sicherung_meldung: None,
             warnung_um: None,
             hatte_fokus: true,
+            maximiert: false,
+            fenster_hoehe: 700.0,
             update: Arc::new(Mutex::new(None)),
             lage_anim: Weich::default(),
         };
@@ -241,16 +246,20 @@ impl EinstellungsApp {
 
     /// Titelleiste: zum Verschieben ziehen, rechts Minimieren + Schließen
     fn titelleiste(&mut self, ui: &mut egui::Ui, fenster: Rect) {
-        let leiste = Rect::from_min_size(fenster.min, Vec2::new(fenster.width() - 96.0, TITELLEISTE_HOEHE));
+        let leiste = Rect::from_min_size(fenster.min, Vec2::new(fenster.width() - 140.0, TITELLEISTE_HOEHE));
         let antwort = ui.interact(leiste, egui::Id::unique("titelleiste"), Sense::click_and_drag());
-        if antwort.drag_started() {
+        if antwort.double_clicked() {
+            // Doppelklick auf die Titelleiste = maximieren / wiederherstellen (wie bei Windows)
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!self.maximiert));
+        } else if antwort.drag_started() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
 
-        // Zwei Knöpfe oben rechts
+        // Drei Knöpfe oben rechts: Minimieren, Maximieren, Schließen
         let knopf_groesse = Vec2::new(40.0, 30.0);
         let schliessen = Rect::from_min_size(Pos2::new(fenster.right() - 52.0, fenster.top() + 10.0), knopf_groesse);
-        let minimieren = schliessen.translate(Vec2::new(-44.0, 0.0));
+        let maximieren = schliessen.translate(Vec2::new(-44.0, 0.0));
+        let minimieren = maximieren.translate(Vec2::new(-44.0, 0.0));
 
         // Update gefunden? → kleines Schild links neben "Minimieren" (Klick = Download-Seite)
         let neu = match self.update_stand() {
@@ -282,27 +291,43 @@ impl EinstellungsApp {
             }
         }
 
-        for (rect, ist_schliessen) in [(minimieren, false), (schliessen, true)] {
-            let a = ui.interact(rect, egui::Id::unique(("fensterknopf", ist_schliessen)), Sense::click());
+        for (nummer, rect) in [minimieren, maximieren, schliessen].into_iter().enumerate() {
+            let ist_schliessen = nummer == 2;
+            let a = ui.interact(rect, egui::Id::unique(("fensterknopf", nummer)), Sense::click());
             let t = o::hover_anim(ui.ctx(), a.id, a.hovered());
             let farbe = if ist_schliessen { o::ROT } else { Color32::from_rgb(50, 54, 72) };
             ui.painter().rect_filled(rect, CornerRadius::same(8), o::deckkraft(farbe, t));
 
             let mitte = rect.center();
             let strich = Stroke::new(1.6, o::mische(o::TEXT_LEISE, Color32::WHITE, t));
-            if ist_schliessen {
-                let d = 5.0;
-                ui.painter().line_segment([mitte + Vec2::new(-d, -d), mitte + Vec2::new(d, d)], strich);
-                ui.painter().line_segment([mitte + Vec2::new(-d, d), mitte + Vec2::new(d, -d)], strich);
-            } else {
-                ui.painter().line_segment([mitte + Vec2::new(-6.0, 0.0), mitte + Vec2::new(6.0, 0.0)], strich);
+            let p = ui.painter();
+            match nummer {
+                0 => {
+                    p.line_segment([mitte + Vec2::new(-6.0, 0.0), mitte + Vec2::new(6.0, 0.0)], strich);
+                }
+                1 if self.maximiert => {
+                    // Wiederherstellen: zwei versetzte Rechtecke
+                    let hinten = Rect::from_center_size(mitte + Vec2::new(1.5, -1.5), Vec2::splat(8.5));
+                    let vorne = Rect::from_center_size(mitte + Vec2::new(-1.5, 1.5), Vec2::splat(8.5));
+                    p.rect_stroke(hinten, CornerRadius::same(2), strich, StrokeKind::Middle);
+                    p.rect_filled(vorne, CornerRadius::same(2), o::mische(o::HINTERGRUND, Color32::from_rgb(50, 54, 72), t));
+                    p.rect_stroke(vorne, CornerRadius::same(2), strich, StrokeKind::Middle);
+                }
+                1 => {
+                    p.rect_stroke(Rect::from_center_size(mitte, Vec2::splat(10.0)), CornerRadius::same(2), strich, StrokeKind::Middle);
+                }
+                _ => {
+                    let d = 5.0;
+                    p.line_segment([mitte + Vec2::new(-d, -d), mitte + Vec2::new(d, d)], strich);
+                    p.line_segment([mitte + Vec2::new(-d, d), mitte + Vec2::new(d, -d)], strich);
+                }
             }
 
             if a.clicked() {
-                let befehl = if ist_schliessen {
-                    egui::ViewportCommand::Close
-                } else {
-                    egui::ViewportCommand::Minimized(true)
+                let befehl = match nummer {
+                    0 => egui::ViewportCommand::Minimized(true),
+                    1 => egui::ViewportCommand::Maximized(!self.maximiert),
+                    _ => egui::ViewportCommand::Close,
                 };
                 ui.ctx().send_viewport_cmd(befehl);
             }
@@ -315,7 +340,8 @@ impl EinstellungsApp {
         let ctx = ui.ctx().clone();
 
         // Hintergrund (nur links abgerundet) + feine Trennlinie
-        painter.rect_filled(leiste, CornerRadius { nw: 16, sw: 16, ne: 0, se: 0 }, o::SEITENLEISTE);
+        let r = if self.maximiert { 0 } else { 16 };
+        painter.rect_filled(leiste, CornerRadius { nw: r, sw: r, ne: 0, se: 0 }, o::SEITENLEISTE);
         painter.line_segment(
             [leiste.right_top(), leiste.right_bottom()],
             Stroke::new(1.0, Color32::from_rgb(30, 32, 42)),
@@ -487,7 +513,9 @@ impl EinstellungsApp {
         let waagrecht = kante.waagrecht();
 
         let breite = ui.available_width();
-        let (rahmen, _) = ui.allocate_exact_size(Vec2::new(breite, 150.0), Sense::hover());
+        // Größeres Fenster → größere Vorschau
+        let hoehe = (self.fenster_hoehe * 0.24).clamp(150.0, 260.0);
+        let (rahmen, _) = ui.allocate_exact_size(Vec2::new(breite, hoehe), Sense::hover());
         let painter = ui.painter_at(rahmen.expand(2.0));
 
         // Tapete mit Farbverlauf (+ Taskleiste, wenn das Dock unten sitzt)
@@ -1088,6 +1116,9 @@ impl eframe::App for EinstellungsApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let fenster = ui.max_rect();
+        self.maximiert = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        self.fenster_hoehe = fenster.height();
+        let ecke = if self.maximiert { 0 } else { 16 };
 
         // Wieder ins Fenster geklickt? Dann Lage + Apps frisch laden — vielleicht hast du
         // inzwischen ein Dock mit der Maus verschoben oder Apps reingezogen.
@@ -1117,8 +1148,8 @@ impl eframe::App for EinstellungsApp {
         ui.multiply_opacity(ein);
 
         // Fensterhintergrund mit runden Ecken
-        ui.painter().rect_filled(fenster, CornerRadius::same(16), o::HINTERGRUND);
-        ui.painter().rect_stroke(fenster, CornerRadius::same(16), Stroke::new(1.0, Color32::from_rgb(40, 43, 56)), StrokeKind::Inside);
+        ui.painter().rect_filled(fenster, CornerRadius::same(ecke), o::HINTERGRUND);
+        ui.painter().rect_stroke(fenster, CornerRadius::same(ecke), Stroke::new(1.0, Color32::from_rgb(40, 43, 56)), StrokeKind::Inside);
 
         let leiste = Rect::from_min_size(fenster.min, Vec2::new(SEITENLEISTE_BREITE, fenster.height()));
         self.seitenleiste(ui, leiste);
@@ -1126,9 +1157,13 @@ impl eframe::App for EinstellungsApp {
 
         // Inhalt rechts — gleitet beim Seitenwechsel von rechts rein
         let t = self.seitenwechsel.zu(&ctx, 1.0, 12.0);
+        // Auf breiten Bildschirmen nicht endlos breit werden: höchstens 1000 px, mittig
+        let links = leiste.right() + 30.0;
+        let rechts = fenster.right() - 16.0;
+        let ueber = ((rechts - links) - 1000.0).max(0.0) / 2.0;
         let inhalt = Rect::from_min_max(
-            Pos2::new(leiste.right() + 30.0 + (1.0 - t) * 18.0, fenster.top() + 22.0),
-            Pos2::new(fenster.right() - 16.0 + (1.0 - t) * 18.0, fenster.bottom() - 16.0),
+            Pos2::new(links + ueber + (1.0 - t) * 18.0, fenster.top() + 22.0),
+            Pos2::new(rechts - ueber + (1.0 - t) * 18.0, fenster.bottom() - 16.0),
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(inhalt), |ui| {
             ui.multiply_opacity(t);
@@ -1189,6 +1224,33 @@ impl eframe::App for EinstellungsApp {
         }
         let inhalt_ganz = Rect::from_min_max(Pos2::new(leiste.right() + 30.0, fenster.top()), fenster.max - Vec2::new(30.0, 16.0));
         self.speicher_meldung(ui, inhalt_ganz);
+        if !self.maximiert {
+            groesse_aendern_griffe(ui, fenster);
+        }
+    }
+}
+
+/// Unsichtbare Griffe an den Rändern und Ecken: dort lässt sich die Fenstergröße ziehen
+/// (wir haben keinen normalen Windows-Rahmen, darum machen wir das selbst)
+fn groesse_aendern_griffe(ui: &mut egui::Ui, f: Rect) {
+    use egui::{CursorIcon as C, ResizeDirection as R};
+    let d = 6.0; // so breit ist der Griff
+    let e = 14.0; // Ecken etwas größer, damit man sie leicht trifft
+    let griffe = [
+        (Rect::from_min_max(Pos2::new(f.left() + e, f.top()), Pos2::new(f.right() - e, f.top() + d)), R::North, C::ResizeVertical),
+        (Rect::from_min_max(Pos2::new(f.left() + e, f.bottom() - d), Pos2::new(f.right() - e, f.bottom())), R::South, C::ResizeVertical),
+        (Rect::from_min_max(Pos2::new(f.left(), f.top() + e), Pos2::new(f.left() + d, f.bottom() - e)), R::West, C::ResizeHorizontal),
+        (Rect::from_min_max(Pos2::new(f.right() - d, f.top() + e), Pos2::new(f.right(), f.bottom() - e)), R::East, C::ResizeHorizontal),
+        (Rect::from_min_size(f.left_top(), Vec2::splat(e)), R::NorthWest, C::ResizeNwSe),
+        (Rect::from_min_size(Pos2::new(f.right() - e, f.top()), Vec2::splat(e)), R::NorthEast, C::ResizeNeSw),
+        (Rect::from_min_size(Pos2::new(f.left(), f.bottom() - e), Vec2::splat(e)), R::SouthWest, C::ResizeNeSw),
+        (Rect::from_min_size(f.right_bottom() - Vec2::splat(e), Vec2::splat(e)), R::SouthEast, C::ResizeNwSe),
+    ];
+    for (i, (rect, richtung, zeiger)) in griffe.into_iter().enumerate() {
+        let a = ui.interact(rect, egui::Id::unique(("groesse", i)), Sense::drag()).on_hover_cursor(zeiger);
+        if a.drag_started() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::BeginResize(richtung));
+        }
     }
 }
 
