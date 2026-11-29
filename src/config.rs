@@ -32,6 +32,8 @@ pub struct AppEintrag {
 
 /// So steht eine Trennlinie in der Config
 pub const TRENNER: &str = "---";
+/// So steht der Papierkorb in der Config (Windows öffnet diesen Pfad als Papierkorb-Ordner)
+pub const PAPIERKORB: &str = "shell:RecycleBinFolder";
 
 impl AppEintrag {
     pub fn trenner() -> Self {
@@ -39,6 +41,12 @@ impl AppEintrag {
     }
     pub fn ist_trenner(&self) -> bool {
         self.pfad == TRENNER
+    }
+    pub fn papierkorb() -> Self {
+        AppEintrag { name: "Papierkorb".into(), pfad: PAPIERKORB.into(), icon: None }
+    }
+    pub fn ist_papierkorb(&self) -> bool {
+        self.pfad.eq_ignore_ascii_case(PAPIERKORB)
     }
 }
 
@@ -81,6 +89,7 @@ pub struct Einstellungen {
     pub innenabstand: i32,
     pub abstand_unten: i32, // Abstand zur Bildschirmkante (bzw. Taskleiste)
     pub ecken_radius: f32,
+    pub rand_breite: f32, // Dicke des Rands ums Dock (0 = kein Rand; die Trennlinien bleiben)
     pub hover_zoom: f32,
     pub welle: bool,        // Nachbar-Icons wachsen beim Drüberfahren mit (wie beim Mac)
     pub laeuft_punkt: bool, // Punkt unter Apps, die gerade laufen
@@ -98,6 +107,7 @@ impl Default for Einstellungen {
             innenabstand: 10,
             abstand_unten: 12,
             ecken_radius: 18.0,
+            rand_breite: 1.0,
             hover_zoom: 1.45,
             welle: true,
             laeuft_punkt: true,
@@ -157,12 +167,38 @@ pub struct Allgemein {
     pub tastenkuerzel: bool,
     /// Einmal am Tag auf GitHub nach einer neuen Version schauen
     pub update_pruefen: bool,
+    /// Klick auf eine App, die schon läuft: ihr Fenster nach vorne holen (nochmal = minimieren)
+    /// statt sie ein zweites Mal zu starten — wie bei der Taskleiste
+    pub fenster_wechseln: bool,
+    /// Selbst gespeicherte Looks (erscheinen neben Dunkel, Glas & Co.)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub looks: Vec<EigenerLook>,
+    /// Animationen + Formen (Trennlinie, Lauf-Anzeige) — gelten für alle Docks.
+    /// Steht nur in der Datei, wenn etwas vom Standard abweicht.
+    #[serde(skip_serializing_if = "crate::effekte::Animationen::ist_standard")]
+    pub animationen: crate::effekte::Animationen,
 }
 
 impl Default for Allgemein {
     fn default() -> Self {
-        Allgemein { vollbild_ausblenden: true, tastenkuerzel: true, update_pruefen: true }
+        Allgemein {
+            vollbild_ausblenden: true,
+            tastenkuerzel: true,
+            update_pruefen: true,
+            fenster_wechseln: true,
+            looks: Vec::new(),
+            animationen: crate::effekte::Animationen::default(),
+        }
     }
+}
+
+/// Ein selbst gespeicherter Look: Name + die drei Farben (wie die fertigen Looks)
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+pub struct EigenerLook {
+    pub name: String,
+    pub hintergrund: [u8; 4],
+    pub rand: [u8; 4],
+    pub hover_farbe: [u8; 4],
 }
 
 /// Die ganze Config-Datei
@@ -241,6 +277,15 @@ pub fn alte_daten_uebernehmen() {
     }
 }
 
+/// Config laden — aber nur, wenn die Datei da ist und sich lesen lässt (sonst `None`).
+/// Für das Neu-Laden im laufenden Betrieb: Lieber den alten Stand behalten, als im Zweifel
+/// die Beispiel-Docks zu übernehmen.
+pub fn lade_vorhanden() -> Option<Config> {
+    let text = fs::read_to_string(config_pfad()).ok()?;
+    toml::from_str::<Rohdaten>(&text).ok().filter(|r| !r.docks.is_empty())?;
+    Some(lade())
+}
+
 /// Config laden. Gibt's noch keine, wird eine mit Beispiel-Apps angelegt.
 pub fn lade() -> Config {
     let text = match fs::read_to_string(config_pfad()) {
@@ -255,7 +300,10 @@ pub fn lade() -> Config {
     let roh: Rohdaten = match toml::from_str(&text) {
         Ok(roh) => roh,
         Err(fehler) => {
+            // Kaputte Datei NICHT einfach überschreiben lassen: erst eine Kopie daneben legen
+            // (config.kaputt.toml), damit deine Docks gerettet werden können
             eprintln!("Config fehlerhaft, nehme Standard: {fehler}");
+            let _ = fs::copy(config_pfad(), config_pfad().with_file_name("config.kaputt.toml"));
             return standard();
         }
     };
@@ -339,8 +387,14 @@ pub fn speichere(config: &Config) {
     }
     match toml::to_string(config) {
         Ok(text) => {
-            if let Err(fehler) = fs::write(&pfad, text) {
+            // Erst in eine Nebendatei schreiben, dann in einem Rutsch umbenennen. So liest
+            // niemand (Dock oder Einstellungsfenster) je eine halb geschriebene Datei — und ein
+            // Absturz/Stromausfall mittendrin lässt die alte Config heil.
+            let neu = pfad.with_extension("toml.neu");
+            let ergebnis = fs::write(&neu, text).and_then(|_| fs::rename(&neu, &pfad));
+            if let Err(fehler) = ergebnis {
                 eprintln!("Config konnte nicht gespeichert werden: {fehler}");
+                let _ = fs::remove_file(&neu);
             }
         }
         Err(fehler) => eprintln!("Config konnte nicht umgewandelt werden: {fehler}"),
@@ -374,5 +428,45 @@ fn standard() -> Config {
                 app("Task-Manager", r"C:\Windows\System32\Taskmgr.exe"),
             ],
         }],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Eine Config von 0.19 (ohne die neuen Felder) lädt mit sinnvollen Standardwerten
+    #[test]
+    fn alte_config_bleibt_lesbar() {
+        let text = "[allgemein]\nvollbild_ausblenden = false\n\n[[dock]]\nid = 1\nname = \"A\"\n\n[[dock.app]]\nname = \"X\"\npfad = 'C:\\x.exe'\n";
+        let c = aus_text(text).expect("lesbar");
+        assert!(!c.allgemein.vollbild_ausblenden);
+        assert!(c.allgemein.fenster_wechseln);
+        assert!(c.allgemein.looks.is_empty());
+        assert!(c.allgemein.animationen.ist_standard());
+        assert_eq!(c.docks[0].einstellungen.rand_breite, 1.0); // Rand wie bisher
+        assert_eq!(c.docks[0].apps.len(), 1);
+    }
+
+    /// Eigene Looks und der Papierkorb überstehen Speichern + Laden
+    #[test]
+    fn looks_und_papierkorb_hin_und_zurueck() {
+        let mut c = standard();
+        c.allgemein.looks.push(EigenerLook {
+            name: "Mein Look".into(),
+            hintergrund: [1, 2, 3, 4],
+            rand: [5, 6, 7, 8],
+            hover_farbe: [9, 10, 11, 12],
+        });
+        c.docks[0].apps.push(AppEintrag::papierkorb());
+        c.allgemein.animationen.starten = crate::effekte::Effekt { stil: 3, tempo: 1.5, staerke: 0.75 };
+        c.allgemein.animationen.trennlinie = 4;
+        let zurueck = aus_text(&als_text(&c).unwrap()).unwrap();
+        assert!(zurueck.allgemein.animationen == c.allgemein.animationen);
+        assert!(zurueck.allgemein.looks == c.allgemein.looks);
+        assert!(zurueck.docks[0].apps.last().unwrap().ist_papierkorb());
+        // Ohne eigene Looks / Animationen steht auch nichts davon in der Datei
+        assert!(!als_text(&standard()).unwrap().contains("looks"));
+        assert!(!als_text(&standard()).unwrap().contains("animationen"));
     }
 }

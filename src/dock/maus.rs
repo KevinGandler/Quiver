@@ -107,6 +107,8 @@ pub(super) unsafe fn maus_bewegt_im_dock(fenster: HWND, l: LPARAM) {
             };
             TrackMouseEvent(&mut verfolgen);
             dock.maus_verfolgt = true;
+            // Maus kommt aufs Dock → bei der Gelegenheit schauen, ob der Papierkorb noch stimmt
+            papierkorb::bald_pruefen();
         }
 
         let (x, y) = maus_schirm(dock, l);
@@ -223,6 +225,7 @@ pub(super) fn dock_verschieben(fenster: HWND, l: LPARAM) -> bool {
 pub(super) enum NachLoslassen {
     Nichts,
     Starten(String),
+    Umschalten(Ziel, String), // läuft schon → Fenster nach vorne holen / minimieren (sonst starten)
     Stapel(String, Rechteck, Kante), // Ordner: Inhalt neben dem Icon (Bildschirm-Rechteck) zeigen
     Speichern,
 }
@@ -233,6 +236,7 @@ pub(super) unsafe fn maus_losgelassen(fenster: HWND, l: LPARAM) {
         let Some(quelle) = z.docks.iter().position(|d| d.fenster == fenster) else {
             return NachLoslassen::Nichts;
         };
+        let wechseln = z.allgemein.fenster_wechseln;
         let (sx, sy) = maus_schirm(&z.docks[quelle], l);
         let dock = &mut z.docks[quelle];
         if dock.verschieben.take().is_some() {
@@ -258,6 +262,10 @@ pub(super) unsafe fn maus_losgelassen(fenster: HWND, l: LPARAM) {
                     let icon = app.rect.unwrap_or(r);
                     let anker = Rechteck { x: icon.x, y: dock.bg.y, b: icon.b, h: dock.bg.h };
                     return NachLoslassen::Stapel(pfad, dock.achse().zu_bildschirm(anker), dock.kante);
+                }
+                // Läuft schon? Dann (wie die Taskleiste) zum Fenster wechseln statt neu zu starten
+                if wechseln && app.laeuft {
+                    return NachLoslassen::Umschalten(app.ziel.clone(), pfad);
                 }
                 app.huepfen = Some(Instant::now());
                 return NachLoslassen::Starten(pfad);
@@ -292,7 +300,11 @@ pub(super) unsafe fn maus_losgelassen(fenster: HWND, l: LPARAM) {
                 let (zu, _) = ziel_dock.achse().zu_dock(sx, sy);
                 let mitte_u = ziel_dock.bg.x + ziel_dock.bg.b / 2.0;
                 let stelle = einfuege_stelle(ziel_dock, zu, mitte_u);
-                if !ziel_dock.apps.iter().any(|a| a.eintrag.pfad.eq_ignore_ascii_case(&app.eintrag.pfad)) {
+                // Doppelte Apps nicht nochmal aufnehmen — Trennlinien darf es aber mehrfach geben
+                // (sonst wäre eine Trennlinie, die man in ein Dock mit Trennlinie zieht, einfach weg)
+                let doppelt = !app.eintrag.ist_trenner()
+                    && ziel_dock.apps.iter().any(|a| a.eintrag.pfad.eq_ignore_ascii_case(&app.eintrag.pfad));
+                if !doppelt {
                     let mut neu = DockApp::neu(app.eintrag, app.gross, false);
                     neu.da = Feder::neu(0.0);
                     ziel_dock.apps.insert(stelle, neu);
@@ -318,6 +330,18 @@ pub(super) unsafe fn maus_losgelassen(fenster: HWND, l: LPARAM) {
 
     match aktion {
         Some(NachLoslassen::Starten(pfad)) => starte_app(&pfad),
+        Some(NachLoslassen::Umschalten(ziel, pfad)) => {
+            // Kein Fenster gefunden (z. B. nur im Infobereich)? Dann ganz normal starten.
+            if !laufend::umschalten(&ziel) {
+                mit_dock(fenster, |d| {
+                    if let Some(app) = d.apps.iter_mut().find(|a| a.eintrag.pfad == pfad) {
+                        app.huepfen = Some(Instant::now());
+                    }
+                    d.wecken();
+                });
+                starte_app(&pfad);
+            }
+        }
         Some(NachLoslassen::Stapel(ordner, anker, kante)) => {
             let stil = stil_fuer(Some(fenster));
             if let Some(gewaehlt) = crate::stapel::zeigen(&stil, anker, kante, &ordner) {

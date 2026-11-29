@@ -100,6 +100,9 @@ pub(super) unsafe extern "system" fn steuer_ereignis(fenster: HWND, nachricht: u
                     }
                 }
                 VERSUCHT.with(|v| v.borrow_mut().clear()); // Runde fertig
+                                                           // ... und Icon-Dateien von Apps, die es nicht mehr im Dock gibt, wegräumen
+                let alle: Vec<&AppEintrag> = z.docks.iter().flat_map(|d| d.apps.iter().map(|a| &a.eintrag)).collect();
+                icons::cache_aufraeumen(&alle);
                 false
             })
             .unwrap_or(false);
@@ -113,6 +116,16 @@ pub(super) unsafe extern "system" fn steuer_ereignis(fenster: HWND, nachricht: u
         WM_TIMER if w == TIMER_VOLLBILD => {
             KillTimer(fenster, TIMER_VOLLBILD);
             mit_zustand(vollbild_pruefen);
+            0
+        }
+        // Papierkorb hat sich (vielleicht) geändert → kurz danach nachsehen
+        papierkorb::WM_PAPIERKORB => {
+            papierkorb::bald_pruefen();
+            0
+        }
+        WM_TIMER if w == TIMER_PAPIERKORB => {
+            KillTimer(fenster, TIMER_PAPIERKORB);
+            mit_zustand(papierkorb::pruefen);
             0
         }
         WM_TIMER if w == TIMER_STEAM => {

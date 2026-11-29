@@ -20,7 +20,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 pub const REPO: &str = "KevinGandler/quiver";
 
 /// Nachricht ans Steuerfenster: "Es gibt ein Update"
-pub const WM_UPDATE: u32 = WM_APP + 4; // +1..+3 benutzt das Dock schon (dock/mod.rs)
+pub const WM_UPDATE: u32 = WM_APP + 4; // +1..+3 und +5 benutzt das Dock (dock/mod.rs, dock/papierkorb.rs)
 
 /// Eine gefundene neuere Version
 #[derive(Clone)]

@@ -1,6 +1,10 @@
 // einstellungen/umbenennen.rs — kleiner Dialog: App umbenennen ("quiver.exe --umbenennen <dock> <pfad>")
 
-use super::*;
+use super::bausteine::{self as b, Weich};
+use super::thema::{self as t, A2, A3, A5};
+use super::{system, TITEL_UMBENENNEN};
+use crate::config;
+use eframe::egui::{self, CornerRadius, Sense, Stroke, StrokeKind, Vec2};
 
 /// Öffnet ein kleines Fenster zum Umbenennen einer App im Dock.
 pub fn umbenennen(dock_id: u32, pfad: String) {
@@ -18,9 +22,9 @@ pub fn umbenennen(dock_id: u32, pfad: String) {
     let optionen = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(TITEL_UMBENENNEN)
-            .with_inner_size([440.0, 232.0])
+            .with_inner_size([420.0, 214.0])
             .with_resizable(false)
-            .with_icon(o::fenster_icon())
+            .with_icon(b::fenster_icon())
             .with_decorations(false)
             .with_transparent(true)
             .with_always_on_top(),
@@ -30,7 +34,7 @@ pub fn umbenennen(dock_id: u32, pfad: String) {
         TITEL_UMBENENNEN,
         optionen,
         Box::new(move |cc| {
-            o::stil_setzen(&cc.egui_ctx);
+            t::stil_setzen(&cc.egui_ctx);
             let mut einblenden = Weich::default();
             einblenden.setze(0.0);
             Ok(Box::new(UmbenennenApp { dock_id, pfad, name: alt, fokus: false, einblenden }))
@@ -48,7 +52,7 @@ struct UmbenennenApp {
 
 impl UmbenennenApp {
     fn speichern(&self) {
-        let mut config = config::lade();
+        let Some(mut config) = config::lade_vorhanden() else { return };
         if let Some(app) = config
             .docks
             .iter_mut()
@@ -57,13 +61,7 @@ impl UmbenennenApp {
         {
             app.name = self.name.trim().to_string();
             config::speichere(&config);
-            unsafe {
-                let klasse: Vec<u16> = STEUER_KLASSE.encode_utf16().chain(std::iter::once(0)).collect();
-                let steuer = FindWindowW(klasse.as_ptr(), null());
-                if !steuer.is_null() {
-                    PostMessageW(steuer, WM_CONFIG_NEU, 0, 0);
-                }
-            }
+            system::dock_benachrichtigen();
         }
     }
 }
@@ -79,13 +77,9 @@ impl eframe::App for UmbenennenApp {
         let ein = self.einblenden.zu(&ctx, 1.0, 10.0);
         ui.multiply_opacity(ein);
 
-        ui.painter().rect_filled(fenster, CornerRadius::same(16), o::HINTERGRUND);
-        ui.painter().rect_stroke(
-            fenster,
-            CornerRadius::same(16),
-            Stroke::new(1.0, Color32::from_rgb(40, 43, 56)),
-            StrokeKind::Inside,
-        );
+        let rund = CornerRadius::same(t::R_FENSTER);
+        ui.painter().rect_filled(fenster, rund, t::FENSTER);
+        ui.painter().rect_stroke(fenster, rund, Stroke::new(1.0, t::LINIE), StrokeKind::Inside);
 
         // Ganzes Fenster zum Verschieben anfassbar (außer Eingabefeld/Knöpfe)
         let griff = ui.interact(fenster, egui::Id::unique("umbenennen_griff"), Sense::drag());
@@ -93,30 +87,14 @@ impl eframe::App for UmbenennenApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
 
-        let inhalt = fenster.shrink2(Vec2::new(24.0, 20.0));
+        let inhalt = fenster.shrink2(Vec2::new(A5, 20.0));
         let mut speichern = false;
         let mut abbrechen = ui.input(|i| i.key_pressed(egui::Key::Escape));
 
         ui.scope_builder(egui::UiBuilder::new().max_rect(inhalt), |ui| {
-            ui.label(egui::RichText::new("Umbenennen").font(o::fett(20.0)));
-            ui.label(egui::RichText::new("So heißt die App im Namensschild.").color(o::TEXT_LEISE));
-            ui.add_space(12.0);
-
-            let feld = egui::Frame::new()
-                .fill(Color32::from_rgb(20, 21, 28))
-                .stroke(Stroke::new(1.0, o::AKZENT))
-                .corner_radius(CornerRadius::same(9))
-                .inner_margin(egui::Margin::symmetric(12, 8))
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.name)
-                            .frame(egui::Frame::NONE)
-                            .desired_width(f32::INFINITY)
-                            .char_limit(40)
-                            .font(egui::FontId::proportional(15.0)),
-                    )
-                })
-                .inner;
+            b::seiten_titel(ui, "Umbenennen", "So heißt die App im Namensschild.");
+            ui.add_space(A3 + 2.0);
+            let feld = b::textfeld(ui, &mut self.name, 40, ui.available_width());
             if !self.fokus {
                 feld.request_focus();
                 self.fokus = true;
@@ -124,17 +102,17 @@ impl eframe::App for UmbenennenApp {
             if feld.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 speichern = true;
             }
-
-            ui.add_space(14.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if o::knopf(ui, "Speichern", o::AKZENT).clicked() {
+            ui.add_space(A5 - A2);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let leer = self.name.trim().is_empty();
+                ui.add_enabled_ui(!leer, |ui| {
+                    if b::knopf(ui, "Speichern", b::Art::Primaer).clicked() {
                         speichern = true;
                     }
-                    if o::knopf(ui, "Abbrechen", o::TEXT_LEISE).clicked() {
-                        abbrechen = true;
-                    }
                 });
+                if b::knopf(ui, "Abbrechen", b::Art::Normal).clicked() {
+                    abbrechen = true;
+                }
             });
         });
 

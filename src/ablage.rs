@@ -37,6 +37,7 @@ pub struct Gezogen {
 // Was beim Loslassen passiert (Windows zeigt daran den passenden Mauszeiger)
 pub const EFFEKT_KEINER: u32 = 0;
 pub const EFFEKT_KOPIEREN: u32 = 1;
+pub const EFFEKT_VERSCHIEBEN: u32 = 2;
 pub const EFFEKT_VERKNUEPFEN: u32 = 4;
 
 // ── Das COM-Objekt ─────────────────────────────────────────
@@ -563,5 +564,167 @@ pub fn startmenue_ziel(pfad: &str) -> Option<String> {
         let ziel = eigenschaft(adresse, &LINK_ZIEL);
         ILFree(adresse);
         ziel.filter(|z| z.to_lowercase().ends_with(".exe"))
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  Alle Apps aus dem Startmenü (für "App hinzufügen …" im Einstellungsfenster)
+// ═══════════════════════════════════════════════════════════════
+
+/// Alle Apps, die das Startmenü unter "Alle Apps" zeigt — Programme UND Store-Apps.
+/// Jeder Eintrag bekommt genau den Pfad, den er auch beim Reinziehen aus dem Startmenü bekäme.
+/// Sortiert nach Name, ohne Doppelte und ohne "Deinstallieren"-Einträge. Dauert etwas
+/// (bei vielen Apps ~1 s) → im Hintergrund aufrufen.
+pub fn startmenue_apps() -> Vec<Gezogen> {
+    if cfg!(not(windows)) {
+        return beispiel_apps(); // Test-Umgebung (Linux) hat kein Startmenü
+    }
+    use windows_sys::Win32::UI::Shell::{SHGetIDListFromObject, SHParseDisplayName};
+    const IID_ISHELLITEM: GUID = GUID::from_u128(0x43826D1E_E718_42EE_BC55_A1E261C37BFE);
+    const BHID_ENUM_ITEMS: GUID = GUID::from_u128(0x94F60519_2850_4924_AA5A_D15E84868039);
+    const IID_IENUM_SHELL_ITEMS: GUID = GUID::from_u128(0x70629033_E363_4A28_A567_0DB78006E6D7);
+    type Release = unsafe extern "system" fn(*mut c_void) -> u32;
+    type BindToHandler =
+        unsafe extern "system" fn(*mut c_void, *mut c_void, *const GUID, *const GUID, *mut *mut c_void) -> i32;
+    type Next = unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void, *mut u32) -> i32;
+
+    let mut liste: Vec<Gezogen> = Vec::new();
+    unsafe {
+        // Der Ordner "Alle Apps" → Shell-Eintrag → seine Einträge der Reihe nach
+        let mut ordner: *mut ITEMIDLIST = null_mut();
+        if SHParseDisplayName(w!("shell:AppsFolder"), null_mut(), &mut ordner, 0, null_mut()) < 0 || ordner.is_null() {
+            return liste;
+        }
+        let mut eintrag: *mut c_void = null_mut();
+        let ok = SHCreateItemFromIDList(ordner, &IID_ISHELLITEM, &mut eintrag);
+        ILFree(ordner);
+        if ok < 0 || eintrag.is_null() {
+            return liste;
+        }
+        let tabelle = *(eintrag as *const *const usize);
+        let binden: BindToHandler = std::mem::transmute(*tabelle.add(3));
+        let freigeben_eintrag: Release = std::mem::transmute(*tabelle.add(2));
+        let mut aufzaehlung: *mut c_void = null_mut();
+        let ok = binden(eintrag, null_mut(), &BHID_ENUM_ITEMS, &IID_IENUM_SHELL_ITEMS, &mut aufzaehlung);
+        freigeben_eintrag(eintrag);
+        if ok < 0 || aufzaehlung.is_null() {
+            return liste;
+        }
+        let tabelle = *(aufzaehlung as *const *const usize);
+        let naechster: Next = std::mem::transmute(*tabelle.add(3));
+        let freigeben_liste: Release = std::mem::transmute(*tabelle.add(2));
+        loop {
+            let mut app: *mut c_void = null_mut();
+            let mut anzahl = 0u32;
+            // 0 = einer geliefert, 1 = Ende der Liste
+            if naechster(aufzaehlung, 1, &mut app, &mut anzahl) != 0 || anzahl == 0 || app.is_null() {
+                break;
+            }
+            let mut adresse: *mut ITEMIDLIST = null_mut();
+            if SHGetIDListFromObject(app, &mut adresse) >= 0 && !adresse.is_null() {
+                if let Some(pfad) = shell_eintrag_pfad(adresse) {
+                    let name = name_von(adresse, SIGDN_NORMALDISPLAY);
+                    liste.push(Gezogen { pfad, name });
+                }
+                ILFree(adresse);
+            }
+            let tabelle = *(app as *const *const usize);
+            let freigeben_app: Release = std::mem::transmute(*tabelle.add(2));
+            freigeben_app(app);
+        }
+        freigeben_liste(aufzaehlung);
+    }
+    aufbereiten(liste)
+}
+
+/// Nur für die Test-Umgebung (Linux): ein paar Beispiel-Apps
+fn beispiel_apps() -> Vec<Gezogen> {
+    let mut liste = vec![
+        Gezogen { pfad: r"C:\Program Files\Mozilla Firefox\firefox.exe".into(), name: Some("Firefox".into()) },
+        Gezogen {
+            pfad: r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into(),
+            name: Some("Rechner".into()),
+        },
+        Gezogen { pfad: r"C:\Windows\explorer.exe".into(), name: Some("Datei-Explorer".into()) },
+        Gezogen { pfad: r"C:\Windows\System32\notepad.exe".into(), name: Some("Editor".into()) },
+        Gezogen { pfad: r"C:\Apps\Discord.exe".into(), name: Some("Discord".into()) },
+        Gezogen { pfad: r"C:\Apps\Uninstall Discord.exe".into(), name: Some("Discord deinstallieren".into()) },
+    ];
+    for i in 1..=40 {
+        liste.push(Gezogen {
+            pfad: format!(r"C:\Programme\Beispiel {i}\app.exe"),
+            name: Some(format!("Beispiel-App {i}")),
+        });
+    }
+    aufbereiten(liste)
+}
+
+/// Vergleicht wie ein Mensch: "App 2" vor "App 10", groß/klein egal
+fn natuerlich(a: &str, b: &str) -> std::cmp::Ordering {
+    // In Stücke teilen: Zahlen als Zahl, alles andere als Text (klein geschrieben)
+    fn stuecke(s: &str) -> Vec<(u64, String)> {
+        let mut liste = Vec::new();
+        let mut zahl = String::new();
+        let mut text = String::new();
+        for c in s.to_lowercase().chars() {
+            if c.is_ascii_digit() {
+                if !text.is_empty() {
+                    liste.push((u64::MAX, std::mem::take(&mut text)));
+                }
+                zahl.push(c);
+            } else {
+                if !zahl.is_empty() {
+                    liste.push((zahl.parse().unwrap_or(0), String::new()));
+                    zahl.clear();
+                }
+                text.push(c);
+            }
+        }
+        if !zahl.is_empty() {
+            liste.push((zahl.parse().unwrap_or(0), String::new()));
+        }
+        if !text.is_empty() {
+            liste.push((u64::MAX, text));
+        }
+        liste
+    }
+    stuecke(a).cmp(&stuecke(b))
+}
+
+/// Sortieren, Doppelte und Deinstallations-Einträge raus
+fn aufbereiten(mut liste: Vec<Gezogen>) -> Vec<Gezogen> {
+    liste.retain(|g| {
+        let name = g.name.as_deref().unwrap_or("").to_lowercase();
+        !(name.contains("deinstall") || name.contains("uninstall") || g.pfad.to_lowercase().contains("unins"))
+    });
+    for g in liste.iter_mut() {
+        if g.name.is_none() {
+            g.name = Path::new(&g.pfad).file_stem().map(|n| n.to_string_lossy().into_owned());
+        }
+    }
+    liste.sort_by(|a, b| natuerlich(a.name.as_deref().unwrap_or(""), b.name.as_deref().unwrap_or("")));
+    let mut gesehen: Vec<String> = Vec::new();
+    liste.retain(|g| {
+        let schluessel = g.pfad.to_lowercase();
+        let neu = !gesehen.contains(&schluessel);
+        gesehen.push(schluessel);
+        neu
+    });
+    liste
+}
+
+#[cfg(test)]
+mod tests {
+    use super::natuerlich;
+    use std::cmp::Ordering;
+
+    #[test]
+    fn natuerlich_sortieren() {
+        assert_eq!(natuerlich("App 2", "App 10"), Ordering::Less);
+        assert_eq!(natuerlich("app", "App"), Ordering::Equal);
+        assert_eq!(natuerlich("Discord", "Firefox"), Ordering::Less);
+        let mut v = vec!["Beispiel 10", "Beispiel 1", "Beispiel 2"];
+        v.sort_by(|a, b| natuerlich(a, b));
+        assert_eq!(v, ["Beispiel 1", "Beispiel 2", "Beispiel 10"]);
     }
 }

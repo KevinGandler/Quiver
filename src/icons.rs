@@ -40,6 +40,9 @@ pub fn lade_fuer(eintrag: &crate::config::AppEintrag) -> Option<Icon> {
     if eintrag.ist_trenner() {
         return None;
     }
+    if eintrag.ist_papierkorb() {
+        return papierkorb_icon(); // leer oder voll → nie aus dem Zwischenspeicher
+    }
     cache_lesen(eintrag).or_else(|| lade_fuer_frisch(eintrag))
 }
 
@@ -48,6 +51,9 @@ pub fn lade_fuer(eintrag: &crate::config::AppEintrag) -> Option<Icon> {
 pub fn lade_fuer_frisch(eintrag: &crate::config::AppEintrag) -> Option<Icon> {
     if eintrag.ist_trenner() {
         return None;
+    }
+    if eintrag.ist_papierkorb() {
+        return papierkorb_icon();
     }
     let icon = eintrag
         .icon
@@ -112,9 +118,29 @@ fn cache_schreiben(eintrag: &crate::config::AppEintrag, icon: &Icon) {
     let _ = std::fs::write(datei, daten);
 }
 
+/// Alte Icon-Dateien wegräumen, die zu keiner App mehr gehören (App entfernt, eigenes Icon
+/// geändert ...). Nur Dateien, die älter als eine Woche sind — sonst wird nichts angefasst.
+pub fn cache_aufraeumen(behalten: &[&crate::config::AppEintrag]) {
+    let ordner = crate::config::config_pfad().with_file_name("icons");
+    let gebraucht: Vec<std::path::PathBuf> = behalten.iter().map(|e| cache_datei(e)).collect();
+    let Ok(liste) = std::fs::read_dir(&ordner) else { return };
+    let woche = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+    for datei in liste.filter_map(|e| e.ok()).map(|e| e.path()) {
+        let ist_icon = datei.extension().is_some_and(|e| e == "icon");
+        let alt = std::fs::metadata(&datei)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|z| z.elapsed().ok())
+            .is_some_and(|a| a > woche);
+        if ist_icon && alt && !gebraucht.contains(&datei) {
+            let _ = std::fs::remove_file(&datei);
+        }
+    }
+}
+
 /// Ist das gespeicherte Icon alt (oder fehlt es)? Dann sollte es aufgefrischt werden.
 pub fn cache_veraltet(eintrag: &crate::config::AppEintrag) -> bool {
-    if eintrag.ist_trenner() {
+    if eintrag.ist_trenner() || eintrag.ist_papierkorb() {
         return false;
     }
     std::fs::metadata(cache_datei(eintrag))
@@ -269,8 +295,14 @@ unsafe fn hole_explorer_icon(pfad: &str) -> Option<HICON> {
         return None;
     }
 
-    // b) Die Jumbo-Liste holen. Das ist ein "COM-Objekt": ein Windows-Baustein mit einer
-    //    Tabelle von Funktionen. Wir rufen die Funktionen direkt über ihre Nummer auf.
+    // b) Das Icon mit dieser Nummer in groß
+    jumbo_icon(info.iIcon)
+}
+
+/// Icon Nummer `nummer` aus der "Jumbo"-Icon-Liste von Windows (256 px).
+unsafe fn jumbo_icon(nummer: i32) -> Option<HICON> {
+    // Die Jumbo-Liste ist ein "COM-Objekt": ein Windows-Baustein mit einer Tabelle von
+    // Funktionen. Wir rufen die Funktionen direkt über ihre Nummer auf.
     const IID_IIMAGELIST: GUID = GUID::from_u128(0x46EB5926_582E_4017_9FDF_E8998DAA0950);
     let mut liste: *mut c_void = null_mut();
     if SHGetImageList(SHIL_JUMBO as i32, &IID_IIMAGELIST, &mut liste) < 0 || liste.is_null() {
@@ -282,7 +314,7 @@ unsafe fn hole_explorer_icon(pfad: &str) -> Option<HICON> {
     type GetIcon = unsafe extern "system" fn(*mut c_void, i32, u32, *mut HICON) -> i32;
     let get_icon: GetIcon = std::mem::transmute(*tabelle.add(10));
     let mut handle: HICON = null_mut();
-    let ergebnis = get_icon(liste, info.iIcon, 0x1 /* ILD_TRANSPARENT */, &mut handle);
+    let ergebnis = get_icon(liste, nummer, 0x1 /* ILD_TRANSPARENT */, &mut handle);
 
     // Funktion Nr. 2 = Release (Objekt wieder freigeben)
     type Release = unsafe extern "system" fn(*mut c_void) -> u32;
@@ -530,5 +562,57 @@ unsafe fn lies_bitmap(bitmap: windows_sys::Win32::Graphics::Gdi::HBITMAP, breite
         None
     } else {
         Some(pixel)
+    }
+}
+
+// ── Papierkorb ──────────────────────────────────────────────
+
+/// Zuletzt gesehener Stand des Papierkorbs: 0 = noch nie nachgesehen, 1 = leer, 2 = voll.
+/// Nachsehen kann bei vollem Papierkorb dauern — darum fragt das Icon nur diesen Stand ab
+/// (wichtig, weil Icons z. B. beim Ziehen eines Reglers oft neu skaliert werden).
+static PAPIERKORB_STAND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Liegt etwas im Papierkorb? (alle Laufwerke zusammen) — fragt Windows jedes Mal frisch.
+pub fn papierkorb_voll() -> bool {
+    use windows_sys::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
+    let voll = unsafe {
+        let mut info: SHQUERYRBINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<SHQUERYRBINFO>() as u32;
+        SHQueryRecycleBinW(std::ptr::null(), &mut info) >= 0 && info.i64NumItems > 0
+    };
+    PAPIERKORB_STAND.store(if voll { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+    voll
+}
+
+/// Das Papierkorb-Icon von Windows — leer oder voll, je nachdem, was gerade drin ist
+fn papierkorb_icon() -> Option<Icon> {
+    use windows_sys::Win32::UI::Shell::{
+        SHGetStockIconInfo, SHGSI_ICON, SHGSI_LARGEICON, SHGSI_SYSICONINDEX, SHSTOCKICONINFO, SIID_RECYCLER,
+        SIID_RECYCLERFULL,
+    };
+    let voll = match PAPIERKORB_STAND.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => papierkorb_voll(),
+        stand => stand == 2,
+    };
+    let art = if voll { SIID_RECYCLERFULL } else { SIID_RECYCLER };
+    NEU_GELADEN.store(true, std::sync::atomic::Ordering::Relaxed);
+    unsafe {
+        let mut info: SHSTOCKICONINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<SHSTOCKICONINFO>() as u32;
+        // Am liebsten groß (256 px) über die Nummer in der Icon-Liste, sonst das 32-px-Icon
+        let handle = if SHGetStockIconInfo(art, SHGSI_SYSICONINDEX, &mut info) >= 0 {
+            jumbo_icon(info.iSysImageIndex)
+        } else {
+            None
+        }
+        .or_else(|| {
+            let mut info: SHSTOCKICONINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<SHSTOCKICONINFO>() as u32;
+            (SHGetStockIconInfo(art, SHGSI_ICON | SHGSI_LARGEICON, &mut info) >= 0 && !info.hIcon.is_null())
+                .then_some(info.hIcon)
+        })?;
+        let icon = icon_zu_pixel(handle);
+        DestroyIcon(handle);
+        icon.map(zuschneiden).map(|i| verkleinern(&i, CACHE_GROESSE))
     }
 }

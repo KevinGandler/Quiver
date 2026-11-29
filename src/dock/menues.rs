@@ -48,21 +48,44 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
     const ENTFERNEN: usize = 7;
     const EINSTELLUNGEN: usize = 8;
     const IM_EXPLORER: usize = 9;
+    const NEUES_FENSTER: usize = 10;
+    const PAPIERKORB_OEFFNEN: usize = 11;
+    const PAPIERKORB_LEEREN: usize = 12;
+    const PAPIERKORB_DAZU: usize = 13;
 
-    // Was liegt unter der Maus?
+    // Was liegt unter der Maus? (und läuft die App gerade?)
     let treffer = mit_dock(fenster, |dock| {
         let (u, w) = maus_dock(dock, l);
         icon_unter(dock, u, w).map(|i| (i, dock.apps[i].eintrag.clone(), dock.id))
     })
     .flatten();
+    let laeuft = treffer
+        .as_ref()
+        .is_some_and(|(i, _, _)| mit_dock(fenster, |d| d.apps.get(*i).is_some_and(|a| a.laeuft)).unwrap_or(false));
+    let hat_papierkorb =
+        mit_dock(fenster, |d| d.apps.iter().any(|a| a.eintrag.ist_papierkorb() && !a.wird_entfernt)).unwrap_or(true);
 
     let mut eintraege: Vec<(usize, String)> = Vec::new();
     match &treffer {
         Some((_, e, _)) if e.ist_trenner() => {
             eintraege.push((ENTFERNEN, "Trennlinie entfernen".into()));
         }
+        Some((_, e, _)) if e.ist_papierkorb() => {
+            eintraege.push((PAPIERKORB_OEFFNEN, "Papierkorb öffnen".into()));
+            if icons::papierkorb_voll() {
+                eintraege.push((PAPIERKORB_LEEREN, "Papierkorb leeren …".into()));
+            }
+            eintraege.push((0, String::new()));
+            eintraege.push((UMBENENNEN, "Umbenennen …".into()));
+            eintraege.push((TRENNER_EINFUEGEN, "Trennlinie dahinter einfügen".into()));
+            eintraege.push((0, String::new()));
+            eintraege.push((ENTFERNEN, "Papierkorb aus dem Dock entfernen".into()));
+        }
         Some((_, e, _)) => {
             let echte_datei = !e.pfad.to_lowercase().starts_with("shell:");
+            if laeuft {
+                eintraege.push((NEUES_FENSTER, "Neues Fenster öffnen".into()));
+            }
             if Path::new(&e.pfad).is_dir() {
                 eintraege.push((IM_EXPLORER, "Im Explorer öffnen".into()));
             }
@@ -84,6 +107,9 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
         }
         None => {
             eintraege.push((TRENNER_EINFUEGEN, "Trennlinie hinzufügen".into()));
+            if !hat_papierkorb {
+                eintraege.push((PAPIERKORB_DAZU, "Papierkorb hinzufügen".into()));
+            }
         }
     }
     eintraege.push((0, String::new()));
@@ -109,6 +135,37 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
 
     match (auswahl, treffer) {
         (ADMIN, Some((_, e, _))) => starte_mit(&e.pfad, None, true),
+        (NEUES_FENSTER, Some((i, e, _))) => {
+            mit_dock(fenster, |d| {
+                if let Some(app) = d.apps.get_mut(i) {
+                    app.huepfen = Some(Instant::now());
+                }
+                d.wecken();
+            });
+            starte_app(&e.pfad);
+        }
+        (PAPIERKORB_OEFFNEN, _) => starte_app(config::PAPIERKORB),
+        (PAPIERKORB_LEEREN, _) => papierkorb::leeren(fenster),
+        (PAPIERKORB_DAZU, _) => {
+            mit_zustand(|z| {
+                let Some(i) = z.docks.iter().position(|d| d.fenster == fenster) else { return };
+                let platz = lage::max_icons(z.docks[i].kante, &z.docks[i].e, &umfeld_fuer(z, i));
+                let dock = &mut z.docks[i];
+                if dock.apps.iter().filter(|a| !a.wird_entfernt).count() >= platz {
+                    dock.wackeln = Some(Instant::now()); // voll
+                    dock.wecken();
+                    return;
+                }
+                let eintrag = AppEintrag::papierkorb();
+                let vorlage = icons::lade_fuer(&eintrag);
+                dock.apps.push(DockApp::neu(eintrag, vorlage, false));
+                dock.skaliert_fuer = 0.0;
+                dock.neu_ordnen = true;
+                dock.wecken();
+                speichern(z);
+            });
+            papierkorb::bald_pruefen();
+        }
         (IM_EXPLORER, Some((_, e, _))) => starte_app(&e.pfad),
         (SPEICHERORT, Some((_, e, _))) => speicherort_oeffnen(&e.pfad),
         (UMBENENNEN, Some((_, e, dock_id))) => {

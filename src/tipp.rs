@@ -5,7 +5,7 @@
 // Schrift auf einem abgerundeten Schild — passend zum Dock.
 // Der Mal-Puffer existiert nur, solange das Schild sichtbar ist.
 
-use crate::anim::{self, Feder};
+use crate::anim::Feder;
 use crate::config::Kante;
 use crate::dock::Stil;
 use crate::render::{Farbe, Leinwand, Rechteck};
@@ -119,8 +119,10 @@ impl Tipp {
     }
 
     /// Ein Animationsschritt. Gibt `true` zurück, solange sich noch etwas bewegt.
-    pub fn schritt(&mut self, dt: f32, s: f32, bereich: &RECT) -> bool {
-        let bewegt = self.deck.schritt(if self.sichtbar { 1.0 } else { 0.0 }, dt, anim::SANFT, 0.01);
+    /// `e`: wie es erscheint (Einstellung "Namensschild", siehe effekte.rs)
+    pub fn schritt(&mut self, dt: f32, s: f32, bereich: &RECT, e: &crate::effekte::Effekt) -> bool {
+        let art = crate::effekte::namensschild_feder(e);
+        let bewegt = self.deck.schritt(if self.sichtbar { 1.0 } else { 0.0 }, dt, art, 0.01);
         if !self.sichtbar && self.deck.wert <= 0.0 {
             // Ganz ausgeblendet → Fenster weg, Speicher frei
             if self.bild.is_some() {
@@ -135,7 +137,8 @@ impl Tipp {
 
         // Position: neben dem Icon, Richtung Bildschirmmitte. Gleitet beim Einblenden ein Stück.
         let (b, h) = (bild.breite as f32, bild.hoehe as f32);
-        let abstand = 8.0 * s + (1.0 - self.deck.wert) * 6.0 * s;
+        let (weg, seitlich) = crate::effekte::namensschild(e, self.deck.wert);
+        let abstand = 8.0 * s + weg * s;
         let r = self.anker;
         let (mx, my) = r.mitte();
         let (mut x, mut y) = match self.kante {
@@ -144,6 +147,11 @@ impl Tipp {
             Kante::Links => (r.x + r.b + abstand, my - h / 2.0),
             Kante::Rechts => (r.x - b - abstand, my - h / 2.0),
         };
+        if matches!(self.kante, Kante::Unten | Kante::Oben) {
+            x += seitlich * s;
+        } else {
+            y += seitlich * s;
+        }
         // Nicht aus dem Bildschirm ragen
         x = x.clamp(bereich.left as f32 + 4.0, (bereich.right as f32 - b - 4.0).max(bereich.left as f32));
         y = y.clamp(bereich.top as f32 + 4.0, (bereich.bottom as f32 - h - 4.0).max(bereich.top as f32));

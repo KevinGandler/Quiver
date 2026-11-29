@@ -8,8 +8,10 @@ pub fn ablage_betreten(fenster: HWND, gezogen: Vec<Gezogen>) -> bool {
     let von_uns = WINDOWS_ZIEHEN.with(|w| w.borrow().is_some());
     let nur_programme =
         von_uns || gezogen.iter().all(|g| ist_programm(&g.pfad) || g.pfad.to_lowercase().starts_with("shell:"));
+    // Ein Icon aus einem unserer Docks darf NIE im Papierkorb landen (das wäre die echte EXE!)
+    let loeschbar = !von_uns && papierkorb::loeschbar(&gezogen);
     mit_dock(fenster, |dock| {
-        dock.ablage = Some(Ablage { gezogen, nur_programme, stelle: None, oeffnen: None });
+        dock.ablage = Some(Ablage { gezogen, nur_programme, loeschbar, stelle: None, oeffnen: None });
         dock.wecken();
     })
     .is_some()
@@ -26,10 +28,15 @@ pub fn ablage_ueber(fenster: HWND, x: i32, y: i32, erlaubt: u32) -> u32 {
         let mitte_u = dock.lage_u.wert;
 
         // Unter dem Zeiger liegt eine App? (Lücke rausrechnen, sonst trifft man daneben)
+        let loeschbar = dock.ablage.as_ref().is_some_and(|a| a.loeschbar);
         let ziel = icon_unter(dock, u, w).filter(|&k| {
             let app = &dock.apps[k];
+            if app.eintrag.ist_papierkorb() {
+                return loeschbar;
+            }
             !app.eintrag.ist_trenner() && kann_dateien_oeffnen(&app.eintrag.pfad)
         });
+        let auf_papierkorb = ziel.is_some_and(|k| dock.apps[k].eintrag.ist_papierkorb());
         let ist_quelle = WINDOWS_ZIEHEN.with(|w| w.borrow().as_ref().is_some_and(|w| w.quelle == fenster));
         let ablage = dock.ablage.as_mut()?;
         if ist_quelle {
@@ -52,6 +59,8 @@ pub fn ablage_ueber(fenster: HWND, x: i32, y: i32, erlaubt: u32) -> u32 {
             return Some(erlaubt & (ablage::EFFEKT_VERKNUEPFEN | ablage::EFFEKT_KOPIEREN));
         }
         let (stelle, oeffnen) = match ziel {
+            // Auf den Papierkorb → löschen (auch Programme/Verknüpfungen: wer sie draufzieht, will das)
+            Some(k) if auf_papierkorb => (None, Some(k)),
             Some(k) if !ablage.nur_programme => (None, Some(k)),
             _ if voll => (None, None),
             _ => (Some(einfuege_stelle(dock, u, mitte_u)), None),
@@ -62,7 +71,14 @@ pub fn ablage_ueber(fenster: HWND, x: i32, y: i32, erlaubt: u32) -> u32 {
             ablage.oeffnen = oeffnen;
             dock.wecken();
         }
-        Some(if oeffnen.is_some() {
+        Some(if auf_papierkorb {
+            // Mauszeiger "Verschieben" — wie beim echten Papierkorb
+            if erlaubt & ablage::EFFEKT_VERSCHIEBEN != 0 {
+                ablage::EFFEKT_VERSCHIEBEN
+            } else {
+                erlaubt & ablage::EFFEKT_KOPIEREN
+            }
+        } else if oeffnen.is_some() {
             if erlaubt & ablage::EFFEKT_KOPIEREN != 0 {
                 ablage::EFFEKT_KOPIEREN
             } else {
@@ -139,8 +155,11 @@ pub fn ablage_fallen(fenster: HWND, x: i32, y: i32, erlaubt: u32) -> u32 {
 
         if let Some(k) = ablage.oeffnen {
             let app = dock.apps.get_mut(k)?;
-            app.huepfen = Some(Instant::now());
             let dateien = ablage.gezogen.iter().map(|g| g.pfad.clone()).collect();
+            if app.eintrag.ist_papierkorb() {
+                return Some(Ablage2::Loeschen(dateien));
+            }
+            app.huepfen = Some(Instant::now());
             return Some(Ablage2::Oeffnen { app: app.eintrag.pfad.clone(), dateien });
         }
         let Some(mut stelle) = ablage.stelle else {
@@ -181,9 +200,18 @@ pub fn ablage_fallen(fenster: HWND, x: i32, y: i32, erlaubt: u32) -> u32 {
     })
     .flatten();
 
-    if let Some(Ablage2::Oeffnen { app, dateien }) = ergebnis {
-        let argumente = dateien.iter().map(|d| format!("\"{d}\"")).collect::<Vec<_>>().join(" ");
-        starte_mit(&app, Some(&argumente), false);
+    match ergebnis {
+        Some(Ablage2::Oeffnen { app, dateien }) => {
+            let argumente = dateien.iter().map(|d| format!("\"{d}\"")).collect::<Vec<_>>().join(" ");
+            starte_mit(&app, Some(&argumente), false);
+        }
+        Some(Ablage2::Loeschen(dateien)) => {
+            papierkorb::loeschen(dateien);
+            // Wichtig: "nichts passiert" zurückmelden. Würden wir "verschoben" sagen, könnte der
+            // Explorer die Dateien danach selbst (endgültig!) löschen — das machen wir ja schon.
+            return ablage::EFFEKT_KEINER;
+        }
+        None => {}
     }
     effekt
 }
@@ -191,6 +219,7 @@ pub fn ablage_fallen(fenster: HWND, x: i32, y: i32, erlaubt: u32) -> u32 {
 /// Ergebnis beim Fallenlassen (wird erst nach dem Zustand ausgeführt)
 pub(super) enum Ablage2 {
     Oeffnen { app: String, dateien: Vec<String> },
+    Loeschen(Vec<String>), // auf den Papierkorb gezogen
 }
 
 /// Was mit abgelegten Dateien passieren soll (alte Methode, falls Drag & Drop nicht angemeldet werden konnte)
@@ -199,6 +228,8 @@ pub(super) enum AblageAlt {
     Oeffnen { app: String, dateien: Vec<String> },
     /// Ins Dock aufnehmen (schon erledigt)
     Aufgenommen,
+    /// Auf den Papierkorb gezogen
+    Loeschen(Vec<String>),
 }
 
 /// Kann man Dateien an diese App übergeben? (EXE oder Verknüpfung)
@@ -241,6 +272,13 @@ pub(super) unsafe fn dateien_abgelegt(fenster: HWND, ablage: HDROP) {
         // Auf ein App-Icon fallen gelassen — und es sind keine Programme? → damit öffnen
         if let Some(k) = icon_unter(dock, u, w) {
             let app = &mut dock.apps[k];
+            if app.eintrag.ist_papierkorb() {
+                let gezogen: Vec<Gezogen> = pfade.iter().map(|p| Gezogen { pfad: p.clone(), name: None }).collect();
+                if papierkorb::loeschbar(&gezogen) {
+                    return Some(AblageAlt::Loeschen(pfade.clone()));
+                }
+                return None;
+            }
             if !app.eintrag.ist_trenner()
                 && kann_dateien_oeffnen(&app.eintrag.pfad)
                 && !pfade.iter().all(|p| ist_programm(p))
@@ -278,10 +316,14 @@ pub(super) unsafe fn dateien_abgelegt(fenster: HWND, ablage: HDROP) {
     })
     .flatten();
 
-    if let Some(AblageAlt::Oeffnen { app, dateien }) = ergebnis {
-        // Jede Datei in Anführungszeichen, durch Leerzeichen getrennt
-        let argumente = dateien.iter().map(|d| format!("\"{d}\"")).collect::<Vec<_>>().join(" ");
-        starte_mit(&app, Some(&argumente), false);
+    match ergebnis {
+        Some(AblageAlt::Oeffnen { app, dateien }) => {
+            // Jede Datei in Anführungszeichen, durch Leerzeichen getrennt
+            let argumente = dateien.iter().map(|d| format!("\"{d}\"")).collect::<Vec<_>>().join(" ");
+            starte_mit(&app, Some(&argumente), false);
+        }
+        Some(AblageAlt::Loeschen(dateien)) => papierkorb::loeschen(dateien),
+        _ => {}
     }
 }
 

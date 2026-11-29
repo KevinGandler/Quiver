@@ -30,6 +30,7 @@ pub(super) fn sichtbarkeit_anwenden(z: &mut Zustand, ploppen: bool) {
                 })
         })
         .collect();
+    let einblenden = z.allgemein.animationen.einblenden;
     for (i, dock) in z.docks.iter_mut().enumerate() {
         // Vollbild nur auf DEM Bildschirm, auf dem das Dock sitzt
         let vollbild_hier = z.vollbild.as_ref().is_some_and(|n| lage::aufloesen(&schirme, &dock.bildschirm).name == *n);
@@ -39,7 +40,7 @@ pub(super) fn sichtbarkeit_anwenden(z: &mut Zustand, ploppen: bool) {
                 ShowWindow(dock.fenster, SW_SHOWNOACTIVATE);
             }
             if ploppen {
-                aufploppen(dock);
+                aufploppen(dock, &einblenden);
             }
         }
         if !soll && dock.zeigen {

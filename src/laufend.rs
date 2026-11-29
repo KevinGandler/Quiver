@@ -11,11 +11,13 @@ use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows_sys::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GetClassNameW, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_TOOLWINDOW,
+    BringWindowToTop, EnumChildWindows, EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindow,
+    GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    SetForegroundWindow, ShowWindowAsync, GA_ROOTOWNER, GWL_EXSTYLE, GW_OWNER, SW_MINIMIZE, SW_RESTORE,
+    WS_EX_TOOLWINDOW,
 };
 
 /// Woran erkennen wir, dass eine Dock-App läuft?
@@ -73,10 +75,7 @@ pub fn ziel_von(pfad: &str) -> Ziel {
 
 /// Alle laufenden Programme mit sichtbarem Hauptfenster (Pfade, klein geschrieben)
 pub fn laufende_programme() -> Vec<String> {
-    let mut pfade: Vec<String> = Vec::new();
-    unsafe {
-        EnumWindows(Some(fenster_pruefen), &mut pfade as *mut Vec<String> as LPARAM);
-    }
+    let mut pfade: Vec<String> = hauptfenster().into_iter().map(|(_, pfad)| pfad).collect();
     pfade.sort();
     pfade.dedup();
     pfade
@@ -86,14 +85,89 @@ pub fn laufende_programme() -> Vec<String> {
 pub fn laeuft(ziel: &Ziel, programme: &[String]) -> bool {
     match ziel {
         Ziel::Exe(pfad) => programme.binary_search(pfad).is_ok(),
-        Ziel::Store(name, kennung) => {
-            let ordner = format!(r"\{name}_");
-            let ende = format!("__{kennung}");
-            programme.iter().any(|p| p.contains(&ordner) && p.contains(&ende))
-        }
         Ziel::Steam(nummer) => steam_laeuft(*nummer),
-        Ziel::Unbekannt => false,
+        _ => programme.iter().any(|p| gehoert_zu(ziel, p)),
     }
+}
+
+/// Gehört ein Programm (Pfad der EXE, klein geschrieben) zu diesem Ziel?
+fn gehoert_zu(ziel: &Ziel, programm: &str) -> bool {
+    match ziel {
+        Ziel::Exe(pfad) => programm == pfad,
+        // Store-Apps liegen in "…\WindowsApps\Paketname_1.2.3.0_x64__Kennung\…"
+        Ziel::Store(name, kennung) => {
+            programm.contains(&format!(r"\{name}_")) && programm.contains(&format!("__{kennung}"))
+        }
+        Ziel::Steam(_) | Ziel::Unbekannt => false,
+    }
+}
+
+/// Die Hauptfenster einer App — das vorderste zuerst (so liefert Windows sie)
+pub fn fenster_von(ziel: &Ziel) -> Vec<HWND> {
+    if matches!(ziel, Ziel::Steam(_) | Ziel::Unbekannt) {
+        return Vec::new(); // da wissen wir nicht, welche EXE dahintersteckt
+    }
+    hauptfenster().into_iter().filter(|(_, pfad)| gehoert_zu(ziel, pfad)).map(|(f, _)| f).collect()
+}
+
+/// Klick auf eine App, die schon läuft — wie bei der Taskleiste:
+///   - ist sie gerade vorne → ihre Fenster minimieren
+///   - sonst → ihr vorderstes Fenster nach vorne holen (minimierte werden wiederhergestellt)
+///
+/// `false` = kein Fenster gefunden (dann startet das Dock die App ganz normal).
+pub fn umschalten(ziel: &Ziel) -> bool {
+    let fenster = fenster_von(ziel);
+    let Some(&erstes) = fenster.first() else { return false };
+    unsafe {
+        // Vorderes Fenster → sein Hauptfenster (falls gerade ein Dialog der App vorne ist)
+        let vorne = GetAncestor(GetForegroundWindow(), GA_ROOTOWNER);
+        if fenster.contains(&vorne) {
+            for f in fenster.iter().filter(|f| IsIconic(**f) == 0) {
+                ShowWindowAsync(*f, SW_MINIMIZE); // "Async": hängt die App, hängt das Dock nicht mit
+            }
+            return true;
+        }
+        // Lieber ein sichtbares Fenster als ein minimiertes
+        let ziel_fenster = fenster.iter().copied().find(|f| IsIconic(*f) == 0).unwrap_or(erstes);
+        nach_vorne(ziel_fenster);
+    }
+    true
+}
+
+/// Holt ein Fenster nach vorne. Windows erlaubt das nicht immer (Schutz davor, dass Programme
+/// sich ungefragt vordrängeln). Klappt es nicht direkt, hängen wir uns kurz an den Eingabe-Thread
+/// des vorderen Fensters an — dann gilt der Klick aufs Dock als "vom selben Programm".
+unsafe fn nach_vorne(fenster: HWND) {
+    if IsIconic(fenster) != 0 {
+        ShowWindowAsync(fenster, SW_RESTORE);
+    }
+    if SetForegroundWindow(fenster) != 0 {
+        return;
+    }
+    let vorne = GetForegroundWindow();
+    let fremd = GetWindowThreadProcessId(vorne, null_mut());
+    let eigen = GetCurrentThreadId();
+    if fremd != 0 && fremd != eigen {
+        AttachThreadInput(eigen, fremd, 1);
+        BringWindowToTop(fenster);
+        SetForegroundWindow(fenster);
+        AttachThreadInput(eigen, fremd, 0);
+    }
+}
+
+/// Alle Fenster, die auch die Taskleiste zeigen würde: (Fenster, Pfad der EXE in klein)
+fn hauptfenster() -> Vec<(HWND, String)> {
+    let mut sammler = Sammler { liste: Vec::new(), rahmen: null_mut() };
+    unsafe {
+        EnumWindows(Some(fenster_pruefen), &mut sammler as *mut Sammler as LPARAM);
+    }
+    sammler.liste
+}
+
+/// Sammelt beim Durchgehen aller Fenster
+struct Sammler {
+    liste: Vec<(HWND, String)>,
+    rahmen: HWND, // Store-Apps: das äußere Fenster, dessen Unterfenster gerade geprüft werden
 }
 
 /// "steam://rungameid/1234" → 1234
@@ -137,7 +211,7 @@ fn registry_zahl(schluessel: &str, wert: &str) -> Option<u32> {
 
 /// Wird für jedes Hauptfenster aufgerufen. Filtert wie die Taskleiste.
 unsafe extern "system" fn fenster_pruefen(fenster: HWND, daten: LPARAM) -> i32 {
-    let pfade = &mut *(daten as *mut Vec<String>);
+    let sammler = &mut *(daten as *mut Sammler);
 
     if IsWindowVisible(fenster) == 0
         || !GetWindow(fenster, GW_OWNER).is_null()
@@ -161,19 +235,22 @@ unsafe extern "system" fn fenster_pruefen(fenster: HWND, daten: LPARAM) -> i32 {
     if let Some(pfad) = prozess_pfad(fenster) {
         // Store-Apps stecken in einem "ApplicationFrameHost" — die echte App ist ein Unterfenster
         if pfad.ends_with(r"\applicationframehost.exe") {
+            sammler.rahmen = fenster;
             EnumChildWindows(fenster, Some(kind_pruefen), daten);
         } else {
-            pfade.push(pfad);
+            sammler.liste.push((fenster, pfad));
         }
     }
     1
 }
 
-/// Unterfenster einer Store-App: das "CoreWindow" gehört zum echten App-Prozess
+/// Unterfenster einer Store-App: das "CoreWindow" gehört zum echten App-Prozess.
+/// Gemerkt wird aber das äußere Fenster — das ist das, was man nach vorne holt.
 unsafe extern "system" fn kind_pruefen(fenster: HWND, daten: LPARAM) -> i32 {
     if klassen_name(fenster) == "Windows.UI.Core.CoreWindow" {
         if let Some(pfad) = prozess_pfad(fenster) {
-            (*(daten as *mut Vec<String>)).push(pfad);
+            let sammler = &mut *(daten as *mut Sammler);
+            sammler.liste.push((sammler.rahmen, pfad));
         }
     }
     1
@@ -256,5 +333,27 @@ fn verknuepfung_aufloesen(pfad: &str) -> Option<String> {
         }
         release(link);
         ergebnis
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn store_app_erkennen() {
+        let ziel = ziel_von(r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App");
+        let pfad = r"c:\program files\windowsapps\microsoft.windowscalculator_11.2405.2.0_x64__8wekyb3d8bbwe\calculatorapp.exe";
+        assert!(gehoert_zu(&ziel, pfad));
+        assert!(!gehoert_zu(&ziel, r"c:\windows\explorer.exe"));
+        assert!(laeuft(&ziel, &[pfad.to_string()]));
+    }
+
+    #[test]
+    fn exe_erkennen() {
+        let ziel = ziel_von(r"C:\Windows\explorer.exe");
+        assert!(gehoert_zu(&ziel, r"c:\windows\explorer.exe"));
+        assert!(laeuft(&ziel, &[r"c:\a.exe".into(), r"c:\windows\explorer.exe".into()]));
+        assert!(fenster_von(&Ziel::Unbekannt).is_empty());
     }
 }

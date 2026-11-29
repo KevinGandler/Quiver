@@ -1,0 +1,752 @@
+// einstellungen/bausteine.rs — die eigenen Bedienelemente: Gruppen, Zeilen, Schalter, Regler,
+// Segmente, Knöpfe, Reiter, aufklappbare Abschnitte. Farben & Maße kommen aus thema.rs.
+//
+// Zeilen passen sich der Breite an: Ist genug Platz, steht die Beschriftung links und das
+// Bedienelement rechts. Wird das Fenster schmal, rutscht das Bedienelement UNTER die
+// Beschriftung — so wird nie etwas abgeschnitten oder überdeckt.
+
+use super::thema::{self as t, A1, A2, A3, A4, A5};
+use eframe::egui::{
+    self, emath::easing, Align, Color32, CornerRadius, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
+};
+use std::ops::RangeInclusive;
+
+// ── Animation ───────────────────────────────────────────────
+
+/// Ein Wert, der weich zu seinem Ziel gleitet (schnell am Anfang, sanft am Ende).
+/// Solange er noch unterwegs ist, bittet er egui um das nächste Bild — danach Ruhe (0 % CPU).
+#[derive(Default)]
+pub struct Weich {
+    wert: Option<f32>,
+}
+
+impl Weich {
+    /// Bewegt den Wert Richtung `ziel`. `tempo`: höher = schneller (10–20 fühlt sich gut an).
+    pub fn zu(&mut self, ctx: &egui::Context, ziel: f32, tempo: f32) -> f32 {
+        let dt = ctx.input(|i| i.stable_dt).min(0.05);
+        let wert = self.wert.get_or_insert(ziel);
+        *wert += (ziel - *wert) * (1.0 - (-tempo * dt).exp());
+        if (ziel - *wert).abs() > 0.002 {
+            ctx.request_repaint();
+        } else {
+            *wert = ziel;
+        }
+        *wert
+    }
+
+    /// Springt sofort auf einen Wert (ohne Animation)
+    pub fn setze(&mut self, wert: f32) {
+        self.wert = Some(wert);
+    }
+}
+
+/// Hover-Animation 0.0 → 1.0 für ein Element (mit sanftem Auslaufen)
+pub fn hover_anim(ctx: &egui::Context, id: egui::Id, an: bool) -> f32 {
+    ctx.animate_bool_with_time_and_easing(id, an, 0.16, easing::cubic_out)
+}
+
+// ── Logo ────────────────────────────────────────────────────
+
+/// Das Quiver-Logo — in genau der Pixelgröße gemalt, in der es erscheint (immer scharf),
+/// und dann als Bild gemerkt: gemalt wird es also nur einmal pro Größe.
+pub fn logo(painter: &egui::Painter, rect: Rect) {
+    let ctx = painter.ctx();
+    let px = (rect.width() * ctx.pixels_per_point()).round().max(8.0) as u32;
+    let id = egui::Id::unique(("quiver_logo", px));
+    let bild = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
+        let rgba: Vec<u8> = crate::logo::rgba(px).into_iter().flatten().collect();
+        let farbe = egui::ColorImage::from_rgba_unmultiplied([px as usize, px as usize], &rgba);
+        let tex = ctx.load_texture(format!("logo{px}"), farbe, egui::TextureOptions::LINEAR);
+        ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+        tex
+    });
+    painter.image(bild.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+}
+
+/// Logo als Fenster-Icon (Taskleiste, Alt+Tab)
+pub fn fenster_icon() -> egui::IconData {
+    let groesse = 64;
+    egui::IconData { rgba: crate::logo::rgba(groesse).into_iter().flatten().collect(), width: groesse, height: groesse }
+}
+
+// ── Texte ───────────────────────────────────────────────────
+
+/// Seitentitel + Untertitel (gleiche Maße wie der Kopf einer Dock-Seite)
+pub fn seiten_titel(ui: &mut egui::Ui, titel: &str, untertitel: &str) {
+    let (kopf, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), KOPF_HOEHE), Sense::hover());
+    let p = ui.painter();
+    p.text(Pos2::new(kopf.left(), kopf.top() + 19.0), egui::Align2::LEFT_CENTER, titel, t::fett(t::S_TITEL), t::TEXT);
+    p.text(
+        Pos2::new(kopf.left(), kopf.top() + 46.0),
+        egui::Align2::LEFT_CENTER,
+        untertitel,
+        t::normal(t::S_HINWEIS + 0.5),
+        t::TEXT_2,
+    );
+}
+
+/// Höhe des Seitenkopfs (Titel + Untertitel)
+pub const KOPF_HOEHE: f32 = 58.0;
+
+/// Kleiner Hinweistext (z. B. unter einer Gruppe), optional farbig
+pub fn hinweis(ui: &mut egui::Ui, text: &str, farbe: Color32) {
+    ui.add(egui::Label::new(egui::RichText::new(text).size(t::S_HINWEIS).color(farbe)).wrap());
+}
+
+/// Dünne Trennlinie über die ganze Breite
+pub fn trennlinie(ui: &mut egui::Ui) {
+    let breite = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(breite, 1.0), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, t::LINIE_FEIN);
+}
+
+/// Rollbarer Bereich für den Inhalt einer Seite. Der (schmale, schwebende) Rollbalken sitzt
+/// rechts NEBEN dem Inhalt — so überdeckt er nie einen Regler oder Knopf.
+pub fn rollbereich(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, inhalt: impl FnOnce(&mut egui::Ui)) {
+    let mut r = ui.available_rect_before_wrap();
+    r.max.x += A4;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
+        egui::ScrollArea::vertical().auto_shrink(false).id_salt(id).show(ui, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin { right: A4 as i8, ..Default::default() }).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                inhalt(ui);
+                ui.add_space(t::A6);
+            });
+        });
+    });
+}
+
+// ── Gruppen & Zeilen ────────────────────────────────────────
+
+/// Eine Gruppe zusammengehöriger Einstellungen: kleine Überschrift, darunter ein Kasten.
+/// Zwischen den Zeilen kommen die Trennlinien von selbst.
+pub fn gruppe(ui: &mut egui::Ui, titel: &str, inhalt: impl FnOnce(&mut Gruppe)) {
+    if !titel.is_empty() {
+        ui.add(egui::Label::new(egui::RichText::new(titel).font(t::fett(t::S_ABSCHNITT)).color(t::TEXT_2)));
+        ui.add_space(A1);
+    }
+    kasten(ui, |ui| {
+        let mut g = Gruppe { ui, n: 0 };
+        inhalt(&mut g);
+    });
+    ui.add_space(A5);
+}
+
+/// Der Kasten einer Gruppe (Hintergrund, feiner Rand, runde Ecken)
+fn kasten<R>(ui: &mut egui::Ui, inhalt: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::new()
+        .fill(t::FLAECHE)
+        .stroke(Stroke::new(1.0, t::LINIE))
+        .corner_radius(CornerRadius::same(t::R_GROSS))
+        .inner_margin(egui::Margin::symmetric(A4 as i8, A1 as i8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            inhalt(ui)
+        })
+        .inner
+}
+
+/// Die Zeilen in einer Gruppe
+pub struct Gruppe<'a> {
+    pub ui: &'a mut egui::Ui,
+    n: usize,
+}
+
+impl Gruppe<'_> {
+    /// Vor jeder Zeile außer der ersten: Trennlinie
+    fn naechste(&mut self) {
+        if self.n > 0 {
+            trennlinie(self.ui);
+        }
+        self.n += 1;
+    }
+
+    /// Zeile mit beliebigem Bedienelement rechts (`breite` = wie viel Platz es braucht)
+    pub fn zeile(&mut self, name: &str, hinweis: &str, breite: f32, rechts: impl FnOnce(&mut egui::Ui)) {
+        self.naechste();
+        zeile(self.ui, name, hinweis, breite, rechts);
+    }
+
+    /// Ein-/Aus-Schalter. Gibt `true` zurück, wenn umgeschaltet wurde.
+    pub fn schalter(&mut self, name: &str, hinweis: &str, wert: &mut bool) -> bool {
+        let mut geaendert = false;
+        self.zeile(name, hinweis, 40.0, |ui| {
+            geaendert = kippschalter(ui, wert).changed();
+        });
+        geaendert
+    }
+
+    /// Schieberegler mit Wert-Anzeige
+    pub fn regler<T: egui::emath::Numeric>(
+        &mut self,
+        name: &str,
+        hinweis: &str,
+        wert: &mut T,
+        bereich: RangeInclusive<T>,
+        anzeige: impl Fn(f64) -> String,
+    ) {
+        self.zeile(name, hinweis, REGLER_BREITE + A2 + WERT_BREITE, |ui| {
+            let text = anzeige(wert.to_f64());
+            wert_feld(ui, wert, bereich.clone(), &text);
+            ui.add_space(A2);
+            let breite = (ui.available_width()).clamp(120.0, REGLER_BREITE);
+            schieber(ui, wert, bereich, breite);
+        });
+    }
+
+    /// Auswahl aus wenigen Möglichkeiten (Segmente). Gibt die neu gewählte zurück.
+    #[allow(clippy::too_many_arguments)]
+    pub fn auswahl(
+        &mut self,
+        name: &str,
+        hinweis: &str,
+        id: egui::Id,
+        namen: &[&str],
+        aktuell: usize,
+        gesperrt: &[bool],
+        gesperrt_tipp: &str,
+    ) -> Option<usize> {
+        let breite = segmente_breite(self.ui, namen);
+        let mut neu = None;
+        self.zeile(name, hinweis, breite, |ui| {
+            neu = segmente(ui, id, namen, aktuell, gesperrt, gesperrt_tipp);
+        });
+        neu
+    }
+
+    /// Farbe wählen (mit Deckkraft)
+    pub fn farbe(&mut self, name: &str, hinweis: &str, wert: &mut [u8; 4]) {
+        self.zeile(name, hinweis, 190.0, |ui| {
+            ui.spacing_mut().interact_size = Vec2::new(44.0, 26.0);
+            // Mit einer Kopie arbeiten: der Farbwähler rundet sonst schon beim Anzeigen minimal
+            let mut kopie = *wert;
+            if ui.color_edit_button_srgba_unmultiplied(&mut kopie).changed() {
+                *wert = kopie;
+            }
+            ui.add_space(A1);
+            let text = format!("#{:02X}{:02X}{:02X} · {:.0} %", wert[0], wert[1], wert[2], wert[3] as f32 / 2.55);
+            ui.label(egui::RichText::new(text).size(t::S_HINWEIS).color(t::TEXT_2));
+        });
+    }
+
+    /// Eigener Inhalt über die ganze Breite, OHNE Innenabstand (z. B. eine Zeile der App-Liste)
+    pub fn eigene(&mut self, inhalt: impl FnOnce(&mut egui::Ui)) {
+        self.naechste();
+        inhalt(self.ui);
+    }
+
+    /// Freier Inhalt über die ganze Breite (z. B. die Look-Kacheln)
+    pub fn frei(&mut self, inhalt: impl FnOnce(&mut egui::Ui)) {
+        self.naechste();
+        ui_mit_rand(self.ui, inhalt);
+    }
+}
+
+const REGLER_BREITE: f32 = 200.0;
+const WERT_BREITE: f32 = 64.0;
+
+/// Innen etwas Luft oben und unten
+fn ui_mit_rand(ui: &mut egui::Ui, inhalt: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(A3);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = A2;
+        inhalt(ui);
+    });
+    ui.add_space(A3);
+}
+
+/// Eine Zeile: Beschriftung links, Bedienelement rechts — oder untereinander, wenn's eng wird.
+/// Die Höhe wird vorher ausgerechnet, damit Text und Bedienelement genau mittig stehen.
+pub fn zeile(ui: &mut egui::Ui, name: &str, hinweis: &str, breite: f32, rechts: impl FnOnce(&mut egui::Ui)) {
+    let platz = ui.available_width();
+    let gestapelt = platz < breite + 210.0;
+    let text_breite = if gestapelt { platz } else { (platz - breite - A4).max(120.0) };
+
+    // Texte vorab setzen (mit Umbruch) → ihre Höhe ist bekannt
+    let p = ui.painter();
+    let name_g = p.layout(name.to_string(), t::normal(t::S_ZEILE), t::TEXT, text_breite);
+    let hinweis_g =
+        (!hinweis.is_empty()).then(|| p.layout(hinweis.to_string(), t::normal(t::S_HINWEIS), t::TEXT_2, text_breite));
+    let text_h = name_g.size().y + hinweis_g.as_ref().map_or(0.0, |g| 2.0 + g.size().y);
+
+    let steuer_h = 32.0;
+    let hoehe = if gestapelt { A3 + text_h + A2 + steuer_h + A3 } else { (text_h + 2.0 * A3).max(t::ZEILE_HOEHE) };
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(platz, hoehe), Sense::hover());
+
+    // Texte malen
+    let y = if gestapelt { rect.top() + A3 } else { rect.center().y - text_h / 2.0 };
+    let unter = y + name_g.size().y + 2.0;
+    let p = ui.painter();
+    p.galley(Pos2::new(rect.left(), y), name_g, t::TEXT);
+    if let Some(g) = hinweis_g {
+        p.galley(Pos2::new(rect.left(), unter), g, t::TEXT_2);
+    }
+
+    // Bedienelement: rechts mittig — oder unter dem Text, links beginnend
+    let feld = if gestapelt {
+        Rect::from_min_size(
+            Pos2::new(rect.left(), rect.bottom() - A3 - steuer_h),
+            Vec2::new(breite.min(platz), steuer_h),
+        )
+    } else {
+        Rect::from_min_max(Pos2::new(rect.right() - breite - A2, rect.top()), rect.max)
+    };
+    let mut kind = ui.new_child(
+        egui::UiBuilder::new().max_rect(feld).layout(Layout::right_to_left(Align::Center)).id_salt(("zeile", name)),
+    );
+    kind.spacing_mut().item_spacing.x = A2;
+    rechts(&mut kind);
+}
+
+/// Aufklappbarer Abschnitt (für seltene Einstellungen): ein Kasten mit klickbarer Kopfzeile.
+pub fn aufklappbar(ui: &mut egui::Ui, id: egui::Id, titel: &str, hinweis: &str, inhalt: impl FnOnce(&mut Gruppe)) {
+    aufklappbar_mit_abstand(ui, id, titel, hinweis, A5, inhalt);
+}
+
+/// Wie `aufklappbar`, aber mit eigenem Abstand danach (z. B. eng für lange Listen)
+pub fn aufklappbar_mit_abstand(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    titel: &str,
+    hinweis: &str,
+    abstand: f32,
+    inhalt: impl FnOnce(&mut Gruppe),
+) {
+    let mut zustand = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+    kasten(ui, |ui| {
+        // Kopfzeile
+        let breite = ui.available_width();
+        let (rect, a) = ui.allocate_exact_size(Vec2::new(breite, t::ZEILE_HOEHE), Sense::click());
+        let offen = zustand.openness(ui.ctx());
+        let h = hover_anim(ui.ctx(), a.id, a.hovered());
+        let p = ui.painter();
+        super::symbole::pfeil(
+            p,
+            Pos2::new(rect.left() + 6.0, rect.center().y),
+            t::mische(t::TEXT_2, t::TEXT, h),
+            offen,
+        );
+        let x = rect.left() + 22.0;
+        if hinweis.is_empty() {
+            p.text(Pos2::new(x, rect.center().y), egui::Align2::LEFT_CENTER, titel, t::normal(t::S_ZEILE), t::TEXT);
+        } else {
+            p.text(
+                Pos2::new(x, rect.center().y - 8.0),
+                egui::Align2::LEFT_CENTER,
+                titel,
+                t::normal(t::S_ZEILE),
+                t::TEXT,
+            );
+            p.text(
+                Pos2::new(x, rect.center().y + 9.0),
+                egui::Align2::LEFT_CENTER,
+                hinweis,
+                t::normal(t::S_HINWEIS),
+                t::TEXT_2,
+            );
+        }
+        if a.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            zustand.toggle(ui);
+        }
+        zustand.show_body_unindented(ui, |ui| {
+            let mut g = Gruppe { ui, n: 1 }; // n = 1 → schon die erste Zeile bekommt eine Trennlinie
+            inhalt(&mut g);
+        });
+    });
+    ui.add_space(abstand);
+}
+
+// ── Einzelne Bedienelemente ─────────────────────────────────
+
+/// Ein-/Aus-Schalter (wie bei Windows 11)
+pub fn kippschalter(ui: &mut egui::Ui, wert: &mut bool) -> egui::Response {
+    let (rect, mut antwort) = ui.allocate_exact_size(Vec2::new(40.0, 22.0), Sense::click());
+    if antwort.clicked() {
+        *wert = !*wert;
+        antwort.mark_changed();
+    }
+    let an = ui.ctx().animate_bool_with_time_and_easing(antwort.id, *wert, 0.2, easing::cubic_out);
+    let h = hover_anim(ui.ctx(), antwort.id.with("h"), antwort.hovered());
+    let p = ui.painter();
+    let rund = CornerRadius::same(11);
+    let aus = t::mische(t::STEUER, t::STEUER_HOVER, h);
+    p.rect_filled(rect, rund, t::mische(aus, t::mische(t::AKZENT, Color32::WHITE, 0.08 * h), an));
+    let x = egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, an);
+    let knopf = egui::lerp(6.5..=8.0, an) + 0.8 * h;
+    p.circle_filled(Pos2::new(x, rect.center().y), knopf, t::mische(t::TEXT_2, Color32::WHITE, an.max(h)));
+    if antwort.has_focus() {
+        p.rect_stroke(rect.expand(2.0), CornerRadius::same(13), Stroke::new(1.5, t::AKZENT), StrokeKind::Outside);
+    }
+    antwort.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Schieberegler (eigener, damit er zum Rest passt). Pfeiltasten gehen auch.
+pub fn schieber<T: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    wert: &mut T,
+    bereich: RangeInclusive<T>,
+    breite: f32,
+) -> egui::Response {
+    let (min, max) = (bereich.start().to_f64(), bereich.end().to_f64());
+    let (rect, mut antwort) = ui.allocate_exact_size(Vec2::new(breite, 24.0), Sense::click_and_drag());
+    let schiene = rect.shrink2(Vec2::new(8.0, 0.0)); // Platz für den halben Knopf links und rechts
+    let spanne = (max - min).max(f64::EPSILON);
+    let runden = |v: f64| if T::INTEGRAL { v.round() } else { v };
+
+    let mut neu = wert.to_f64();
+    if let Some(p) = antwort.interact_pointer_pos() {
+        if antwort.dragged() || antwort.clicked() {
+            let anteil = ((p.x - schiene.left()) / schiene.width().max(1.0)).clamp(0.0, 1.0) as f64;
+            neu = runden(min + anteil * spanne);
+        }
+    }
+    if antwort.has_focus() {
+        let schritt = if T::INTEGRAL { 1.0 } else { spanne / 100.0 };
+        ui.input(|i| {
+            if i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::ArrowUp) {
+                neu = runden(neu + schritt);
+            }
+            if i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowDown) {
+                neu = runden(neu - schritt);
+            }
+        });
+    }
+    let neu = neu.clamp(min, max);
+    if (neu - wert.to_f64()).abs() > 1e-9 {
+        *wert = T::from_f64(neu);
+        antwort.mark_changed();
+    }
+
+    // Malen
+    let anteil = ((wert.to_f64() - min) / spanne).clamp(0.0, 1.0) as f32;
+    let x = egui::lerp(schiene.left()..=schiene.right(), anteil);
+    let y = rect.center().y;
+    let h = hover_anim(ui.ctx(), antwort.id, antwort.hovered() || antwort.dragged());
+    let p = ui.painter();
+    let leiste = Rect::from_min_max(Pos2::new(schiene.left(), y - 2.0), Pos2::new(schiene.right(), y + 2.0));
+    p.rect_filled(leiste, CornerRadius::same(2), t::STEUER);
+    let gefuellt = Rect::from_min_max(leiste.min, Pos2::new(x, leiste.max.y));
+    p.rect_filled(gefuellt, CornerRadius::same(2), t::AKZENT);
+    if h > 0.01 {
+        p.circle_filled(Pos2::new(x, y), 12.0, t::deckkraft(t::AKZENT, 0.18 * h));
+    }
+    p.circle_filled(Pos2::new(x, y), 7.5 + 0.8 * h, Color32::WHITE);
+    if antwort.has_focus() {
+        p.circle_stroke(Pos2::new(x, y), 10.0, Stroke::new(1.5, t::AKZENT));
+    }
+    antwort.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Wert-Feld rechts neben dem Regler. Zeigt den Wert an — ein Klick macht es zum Eingabefeld:
+/// Zahl tippen, Enter = übernehmen, Esc = abbrechen. Zu große/kleine Zahlen werden auf den
+/// erlaubten Bereich begrenzt.
+fn wert_feld<T: egui::emath::Numeric>(ui: &mut egui::Ui, wert: &mut T, bereich: RangeInclusive<T>, text: &str) {
+    let (min, max) = (bereich.start().to_f64(), bereich.end().to_f64());
+    // Kommazahlen von 0..1 bzw. 1..1,8 werden in Prozent angezeigt (Position, Zoom) → beim Tippen auch
+    let faktor = if !T::INTEGRAL && max <= 2.0 { 100.0 } else { 1.0 };
+    let id = ui.scope_id().with("wert_feld");
+    let feld_id = id.with("eingabe");
+    let (rect, antwort) = ui.allocate_exact_size(Vec2::new(WERT_BREITE, 26.0), Sense::click());
+    let rund = CornerRadius::same(t::R_KLEIN);
+    let mut puffer: Option<String> = ui.data(|d| d.get_temp(id));
+
+    let neu_id = id.with("neu");
+    if puffer.is_none() && antwort.clicked() {
+        // Bearbeiten beginnen: nur die Zahl. Das Feld bekommt den Fokus erst im NÄCHSTEN Bild —
+        // sonst nimmt egui ihn beim Loslassen der Maus gleich wieder weg.
+        let zahl = wert.to_f64() * faktor;
+        let start = if T::INTEGRAL || faktor > 1.0 { format!("{zahl:.0}") } else { format!("{zahl:.1}") };
+        ui.data_mut(|d| {
+            d.insert_temp(id, start.clone());
+            d.insert_temp(neu_id, true);
+        });
+        ui.ctx().request_repaint();
+        puffer = Some(start);
+    }
+    let gerade_begonnen = ui.data(|d| d.get_temp::<bool>(neu_id)).unwrap_or(false);
+
+    let p = ui.painter().clone();
+    match puffer {
+        Some(mut eingabe) => {
+            p.rect_filled(rect, rund, t::FELD);
+            p.rect_stroke(rect, rund, Stroke::new(1.0, t::AKZENT), StrokeKind::Inside);
+            let feld = ui.put(
+                rect.shrink2(Vec2::new(A1, 0.0)),
+                egui::TextEdit::singleline(&mut eingabe)
+                    .id(feld_id)
+                    .frame(egui::Frame::NONE)
+                    .font(t::normal(t::S_HINWEIS))
+                    .align(egui::Align2::CENTER_CENTER)
+                    .char_limit(8),
+            );
+            if gerade_begonnen && !antwort.clicked() {
+                // Fokus geben und alles markieren → einfach drüberschreiben
+                let mut zustand = egui::text_edit::TextEditState::load(ui.ctx(), feld_id).unwrap_or_default();
+                zustand.cursor.set_char_range(Some(egui::text_selection::CCursorRange::select_all_str(&eingabe)));
+                zustand.store(ui.ctx(), feld_id);
+                feld.request_focus();
+                ui.data_mut(|d| d.remove::<bool>(neu_id));
+            }
+            if feld.lost_focus() && !gerade_begonnen {
+                // Esc = abbrechen, sonst (Enter oder woanders hingeklickt) übernehmen
+                if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    if let Some(zahl) = zahl_lesen(&eingabe) {
+                        let neu = (zahl / faktor).clamp(min, max);
+                        let neu = if T::INTEGRAL { neu.round() } else { neu };
+                        *wert = T::from_f64(neu);
+                    }
+                }
+                ui.data_mut(|d| d.remove::<String>(id));
+            } else {
+                ui.data_mut(|d| d.insert_temp(id, eingabe));
+            }
+        }
+        None => {
+            let h = hover_anim(ui.ctx(), antwort.id, antwort.hovered());
+            p.rect_filled(rect, rund, t::FELD);
+            p.rect_stroke(rect, rund, Stroke::new(1.0, t::mische(t::LINIE, t::STEUER_HOVER, h)), StrokeKind::Inside);
+            p.text(rect.center(), egui::Align2::CENTER_CENTER, text, t::normal(t::S_HINWEIS), t::TEXT);
+            antwort.on_hover_text("Klicken und Wert eintippen").on_hover_cursor(egui::CursorIcon::Text);
+        }
+    }
+}
+
+/// Zahl aus einer Eingabe holen: "56", "56 px", "1,5", "150 %" → nur Ziffern, Komma/Punkt, Minus zählen
+fn zahl_lesen(text: &str) -> Option<f64> {
+    let sauber: String = text
+        .chars()
+        .filter(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-'))
+        .map(|c| if c == ',' { '.' } else { c })
+        .collect();
+    sauber.parse().ok()
+}
+
+/// Texteingabe in einem dunklen Feld
+pub fn textfeld(ui: &mut egui::Ui, text: &mut String, max_zeichen: usize, breite: f32) -> egui::Response {
+    let rahmen = egui::Frame::new()
+        .fill(t::FELD)
+        .stroke(Stroke::new(1.0, t::LINIE))
+        .corner_radius(CornerRadius::same(t::R_MITTEL))
+        .inner_margin(egui::Margin::symmetric(A3 as i8, A2 as i8))
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::singleline(text)
+                    .frame(egui::Frame::NONE)
+                    .min_size(Vec2::ZERO)
+                    .align(egui::Align2::LEFT_CENTER)
+                    .desired_width(breite - 2.0 * A3)
+                    .char_limit(max_zeichen),
+            )
+        });
+    // Mit Fokus: Rand in der Akzentfarbe
+    if rahmen.inner.has_focus() {
+        ui.painter().rect_stroke(
+            rahmen.response.rect,
+            CornerRadius::same(t::R_MITTEL),
+            Stroke::new(1.0, t::AKZENT),
+            StrokeKind::Inside,
+        );
+    }
+    rahmen.inner
+}
+
+/// Wie breit werden die Segmente für diese Namen?
+fn segmente_breite(ui: &egui::Ui, namen: &[&str]) -> f32 {
+    namen.iter().map(|n| text_breite(ui, n, t::normal(13.0)) + 24.0).sum::<f32>() + 6.0
+}
+
+fn text_breite(ui: &egui::Ui, text: &str, schrift: egui::FontId) -> f32 {
+    ui.painter().layout_no_wrap(text.to_string(), schrift, t::TEXT).size().x
+}
+
+/// Mehrere Möglichkeiten nebeneinander, eine ist gewählt — die Markierung gleitet zur gewählten.
+/// `gesperrt[i] == true` → Möglichkeit i kann nicht gewählt werden. Gibt die neu gewählte zurück.
+pub fn segmente(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    namen: &[&str],
+    aktuell: usize,
+    gesperrt: &[bool],
+    gesperrt_tipp: &str,
+) -> Option<usize> {
+    let schrift = t::normal(13.0);
+    let breiten: Vec<f32> = namen.iter().map(|n| text_breite(ui, n, schrift.clone()) + 24.0).collect();
+    let (rahmen, _) = ui.allocate_exact_size(Vec2::new(breiten.iter().sum::<f32>() + 6.0, 30.0), Sense::hover());
+    let p = ui.painter().clone();
+    p.rect_filled(rahmen, CornerRadius::same(t::R_MITTEL), t::FELD);
+    p.rect_stroke(rahmen, CornerRadius::same(t::R_MITTEL), Stroke::new(1.0, t::LINIE), StrokeKind::Inside);
+
+    let mut x = rahmen.left() + 3.0;
+    let knoepfe: Vec<Rect> = breiten
+        .iter()
+        .map(|b| {
+            let r = Rect::from_min_size(Pos2::new(x, rahmen.top() + 3.0), Vec2::new(*b, rahmen.height() - 6.0));
+            x += b;
+            r
+        })
+        .collect();
+
+    // Animiert wird die NUMMER der Möglichkeit (nicht die Pixel-Position) — so bleibt die
+    // Markierung auch beim Vergrößern/Verkleinern des Fensters genau an ihrem Platz.
+    let n = knoepfe.len().max(1);
+    let stelle =
+        ui.ctx().animate_value_with_time(id.with("stelle"), aktuell.min(n - 1) as f32, 0.2).clamp(0.0, (n - 1) as f32);
+    let (unten, oben) = (stelle.floor() as usize, stelle.ceil() as usize);
+    let anteil = stelle - stelle.floor();
+    let (a, b) = (knoepfe.get(unten).copied().unwrap_or(rahmen), knoepfe.get(oben).copied().unwrap_or(rahmen));
+    let markierung = Rect::from_min_size(
+        Pos2::new(egui::lerp(a.left()..=b.left(), anteil), a.top()),
+        Vec2::new(egui::lerp(a.width()..=b.width(), anteil), a.height()),
+    );
+    p.rect_filled(markierung, CornerRadius::same(t::R_KLEIN), t::FLAECHE_AKTIV);
+    p.rect_stroke(markierung, CornerRadius::same(t::R_KLEIN), Stroke::new(1.0, t::STEUER_HOVER), StrokeKind::Inside);
+
+    let mut gewaehlt = None;
+    for (i, (rect, name)) in knoepfe.iter().zip(namen).enumerate() {
+        let gesperrt = gesperrt.get(i).copied().unwrap_or(false);
+        let a = ui.interact(*rect, id.with(i), if gesperrt { Sense::hover() } else { Sense::click() });
+        let h = hover_anim(ui.ctx(), a.id, a.hovered() && !gesperrt && i != aktuell);
+        let farbe = if i == aktuell {
+            t::TEXT
+        } else if gesperrt {
+            t::TEXT_3
+        } else {
+            t::mische(t::TEXT_2, t::TEXT, h)
+        };
+        p.text(rect.center(), egui::Align2::CENTER_CENTER, *name, schrift.clone(), farbe);
+        if gesperrt {
+            if !gesperrt_tipp.is_empty() {
+                a.on_hover_text(gesperrt_tipp);
+            }
+        } else if a.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && i != aktuell {
+            gewaehlt = Some(i);
+        }
+    }
+    gewaehlt
+}
+
+/// Art eines Knopfs
+#[derive(Clone, Copy, PartialEq)]
+pub enum Art {
+    Primaer, // die eine wichtige Aktion (Akzentfarbe)
+    Normal,  // alles andere
+    Gefahr,  // Löschen, Deinstallieren (rot, aber zurückhaltend)
+}
+
+/// Ein Knopf
+pub fn knopf(ui: &mut egui::Ui, text: &str, art: Art) -> egui::Response {
+    let schrift = t::normal(13.5);
+    let groesse = Vec2::new(text_breite(ui, text, schrift.clone()) + 2.0 * A3 + 4.0, t::KNOPF_HOEHE);
+    let (rect, antwort) = ui.allocate_exact_size(groesse, Sense::click());
+    let aktiv = ui.is_enabled();
+    let h = hover_anim(ui.ctx(), antwort.id, antwort.hovered() && aktiv);
+    let gedrueckt = antwort.is_pointer_button_down_on();
+    let (fuellung, rand, schrift_farbe) = match art {
+        Art::Primaer => (t::mische(t::AKZENT, Color32::WHITE, 0.1 * h), Color32::TRANSPARENT, Color32::WHITE),
+        Art::Normal => (t::mische(t::STEUER, t::STEUER_HOVER, h), Color32::TRANSPARENT, t::TEXT),
+        Art::Gefahr => (
+            t::deckkraft(t::ROT, 0.08 + 0.12 * h),
+            t::deckkraft(t::ROT, 0.35 + 0.3 * h),
+            t::mische(t::ROT, Color32::WHITE, 0.25),
+        ),
+    };
+    let rect = if gedrueckt { rect.shrink(0.5) } else { rect };
+    let deck = if aktiv { 1.0 } else { 0.45 };
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(t::R_MITTEL), t::deckkraft(fuellung, deck));
+    if rand != Color32::TRANSPARENT {
+        p.rect_stroke(rect, CornerRadius::same(t::R_MITTEL), Stroke::new(1.0, rand), StrokeKind::Inside);
+    }
+    if antwort.has_focus() {
+        p.rect_stroke(rect.expand(2.0), CornerRadius::same(10), Stroke::new(1.5, t::AKZENT), StrokeKind::Outside);
+    }
+    p.text(rect.center(), egui::Align2::CENTER_CENTER, text, schrift, t::deckkraft(schrift_farbe, deck));
+    if aktiv {
+        antwort.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        antwort
+    }
+}
+
+/// Kleiner quadratischer Symbol-Knopf (z. B. Mülleimer im Seitenkopf)
+pub fn symbol_knopf(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    groesse: f32,
+    scharf: bool,
+    malen: impl FnOnce(&egui::Painter, Pos2, Color32),
+) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(groesse), Sense::hover());
+    let a = ui.interact(rect, id, Sense::click());
+    let h = hover_anim(ui.ctx(), a.id, a.hovered());
+    let rot = ui.ctx().animate_bool_with_time(a.id.with("rot"), scharf, 0.15);
+    let grund = t::mische(t::STEUER, t::ROT, rot);
+    ui.painter().rect_filled(rect, CornerRadius::same(t::R_MITTEL), t::deckkraft(grund, 0.55 * h + 0.25 * rot));
+    let farbe = t::mische(t::mische(t::TEXT_2, t::TEXT, h), t::mische(t::ROT, Color32::WHITE, 0.2), rot);
+    malen(ui.painter(), rect.center(), farbe);
+    a.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Reiter-Leiste: Text-Reiter mit gleitendem Strich darunter. Gibt den neu gewählten zurück.
+pub fn reiter(ui: &mut egui::Ui, id: egui::Id, namen: &[&str], aktuell: usize) -> Option<usize> {
+    let schrift = t::normal(14.0);
+    let breite = ui.available_width();
+    let (rahmen, _) = ui.allocate_exact_size(Vec2::new(breite, 38.0), Sense::hover());
+    let p = ui.painter().clone();
+    p.rect_filled(Rect::from_min_max(Pos2::new(rahmen.left(), rahmen.bottom() - 1.0), rahmen.max), 0.0, t::LINIE_FEIN);
+
+    // Plätze der Reiter (links ausgerichtet — der Text beginnt bündig mit dem Inhalt darunter)
+    let mut x = rahmen.left() - A2;
+    let felder: Vec<Rect> = namen
+        .iter()
+        .map(|n| {
+            let b = text_breite(ui, n, schrift.clone()) + 2.0 * A2;
+            let r = Rect::from_min_size(Pos2::new(x, rahmen.top()), Vec2::new(b, rahmen.height()));
+            x += b + A3;
+            r
+        })
+        .collect();
+
+    // Strich unter dem gewählten Reiter (gleitet; animiert wird die Nummer, nicht die Pixel)
+    let n = felder.len().max(1);
+    let stelle =
+        ui.ctx().animate_value_with_time(id.with("stelle"), aktuell.min(n - 1) as f32, 0.22).clamp(0.0, (n - 1) as f32);
+    let (unten, oben) = (stelle.floor() as usize, stelle.ceil() as usize);
+    let anteil = stelle - stelle.floor();
+    let (a, b) = (felder[unten], felder[oben]);
+    let links = egui::lerp(a.left()..=b.left(), anteil) + A2;
+    let strich_b = egui::lerp(a.width()..=b.width(), anteil) - 2.0 * A2;
+    p.rect_filled(
+        Rect::from_min_size(Pos2::new(links, rahmen.bottom() - 2.0), Vec2::new(strich_b, 2.0)),
+        CornerRadius::same(1),
+        t::AKZENT,
+    );
+
+    let mut gewaehlt = None;
+    for (i, (rect, name)) in felder.iter().zip(namen).enumerate() {
+        let a = ui.interact(*rect, id.with(i), Sense::click());
+        let h = hover_anim(ui.ctx(), a.id, a.hovered() && i != aktuell);
+        let farbe = if i == aktuell { t::TEXT } else { t::mische(t::TEXT_2, t::TEXT, h) };
+        p.text(rect.center() - Vec2::new(0.0, 1.0), egui::Align2::CENTER_CENTER, *name, schrift.clone(), farbe);
+        if a.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && i != aktuell {
+            gewaehlt = Some(i);
+        }
+    }
+    gewaehlt
+}
+
+#[cfg(test)]
+mod tests {
+    use super::zahl_lesen;
+
+    #[test]
+    fn zahlen_lesen() {
+        assert_eq!(zahl_lesen("56"), Some(56.0));
+        assert_eq!(zahl_lesen(" 56 px"), Some(56.0));
+        assert_eq!(zahl_lesen("1,5"), Some(1.5));
+        assert_eq!(zahl_lesen("150 %"), Some(150.0));
+        assert_eq!(zahl_lesen("abc"), None);
+        assert_eq!(zahl_lesen(""), None);
+    }
+}

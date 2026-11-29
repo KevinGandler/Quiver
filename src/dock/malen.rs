@@ -51,19 +51,10 @@ pub(super) fn einfuege_stelle(dock: &Dock, u: f32, mitte_u: f32) -> usize {
     grund_mitten(dock, mitte_u).iter().filter(|m| **m < u).count()
 }
 
-/// Hüpf-Höhe beim Starten einer App (zweimal hüpfen, immer flacher)
-pub(super) fn huepf_hoehe(start: Instant, g: f32) -> Option<f32> {
-    let t = start.elapsed().as_secs_f32();
-    if t >= HUEPF_DAUER {
-        return None;
-    }
-    let huepfer = (std::f32::consts::PI * t / (HUEPF_DAUER / 2.0)).sin().abs();
-    Some(g * HUEPF_HOEHE * huepfer * (1.0 - t / HUEPF_DAUER).powf(1.3))
-}
-
 /// Das Herzstück: alle Federn einen Schritt weiter, Layout berechnen, malen.
 /// `andere`: Flächen der anderen Docks (für Ziehen von Dock zu Dock).
-pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: &lage::Umfeld) {
+/// `an`: die eingestellten Animationen (gelten für alle Docks, siehe effekte.rs).
+pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: &lage::Umfeld, an: &Animationen) {
     let jetzt = Instant::now();
     let dt = (jetzt - dock.letztes_bild).as_secs_f32().clamp(0.001, 1.0 / 30.0);
     dock.letztes_bild = jetzt;
@@ -149,9 +140,12 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
             }
         }
     };
-    bewegt |= dock.versteckt.schritt(versteckt_ziel, dt, anim::POSITION, 0.002);
+    bewegt |= dock.versteckt.schritt(versteckt_ziel, dt, effekte::ausblenden_feder(an), 0.002);
+    // Dock erscheint mit "Hereingleiten": kommt aus dem Rand
+    bewegt |= dock.einfahren.schritt(0.0, dt, effekte::einblenden_feder(&an.einblenden, true), 0.002);
     // Weggefahren: um den Abstand zum Rand + die Dicke des Docks in den Rand hinein
-    let weg = dock.versteckt.wert.clamp(0.0, 1.05) * (dock.lage_w.wert + bg_dicke + 6.0 * dock.skalierung);
+    let draussen = (dock.versteckt.wert.clamp(0.0, 1.05) + dock.einfahren.wert.clamp(0.0, 1.05)).min(1.05);
+    let weg = draussen * (dock.lage_w.wert + bg_dicke + 6.0 * dock.skalierung);
     let kante = dock.lage_w.wert - weg; // Abstand zur Bildschirmkante
     let ueber_icon = dock.apps.iter().filter_map(|a| a.rect).any(|r| r.enthaelt(mu, mw));
     // Auch beim Umsortieren bleibt die Vergrößerung an — sonst schrumpfen alle Icons, sobald man
@@ -159,9 +153,19 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
     let maus_drin =
         dock.zeigen && dock.ablage.is_none() && dock.verschieben.is_none() && (dock.bg.enthaelt(mu, mw) || ueber_icon);
 
+    // Fertig ausgeblendete Icons rauswerfen — VOR dem Layout, damit alle Nummern (Maus über
+    // Icon Nr. k, Namensschild) zur aktuellen Liste passen
+    if dock.apps.iter().any(|a| a.wird_entfernt && a.da.wert < 0.01) {
+        dock.apps.retain(|a| !(a.wird_entfernt && a.da.wert < 0.01));
+        dock.neu_ordnen = true;
+        dock.hover_seit = None;
+    }
+
     // ── Federn der Icons ───────────────────────────────────
     let zoom_max = dock.e.hover_zoom;
     let punkte_an = dock.e.laeuft_punkt;
+    let hz = effekte::hover(&an.hover);
+    let hover_art = effekte::hover_feder(&an.hover);
     let schritt = g + a;
     let grund = grund_mitten(dock, mitte_u);
     let mut hover = None;
@@ -190,22 +194,30 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
         let app = &mut dock.apps[k];
         let da_ziel = if app.wird_entfernt || rausgezogen { 0.0 } else { 1.0 };
 
-        bewegt |= app.zoom.schritt(1.0 + (zoom_max - 1.0) * anteil, dt, anim::ZOOM, 0.001);
-        bewegt |= app.da.schritt(da_ziel, dt, if da_ziel > 0.5 { anim::POP } else { anim::SANFT }, 0.002);
-        bewegt |= app.druck.schritt(if gedrueckt { 0.84 } else { 1.0 }, dt, anim::DRUCK, 0.002);
+        bewegt |= app.zoom.schritt(1.0 + (zoom_max - 1.0) * anteil * hz.zoom, dt, hover_art, 0.001);
+        bewegt |= app.hoch.schritt(anteil * hz.hoch * g, dt, hover_art, 0.05);
+        let glanz_ziel = if hover == Some(k) { hz.glanz } else { 0.0 };
+        bewegt |= app.glanz.schritt(glanz_ziel, dt, hover_art, 0.005);
+        // Rausgezogen = Platzhalter schließt sich (immer wie bisher, das Icon hängt ja an der Maus)
+        let da_art = if rausgezogen { anim::SANFT } else { effekte::da_feder(an, da_ziel > 0.5) };
+        bewegt |= app.da.schritt(da_ziel, dt, da_art, 0.002);
+        let druck_ziel = if gedrueckt { effekte::klick_ziel(&an.klick) } else { 1.0 };
+        bewegt |= app.druck.schritt(druck_ziel, dt, effekte::klick_feder(&an.klick), 0.002);
         bewegt |= app.kachel.schritt(if hover == Some(k) || ablage_ziel { 1.0 } else { 0.0 }, dt, anim::SANFT, 0.01);
-        bewegt |= app.versatz.schritt(0.0, dt, anim::POSITION, 0.1);
+        bewegt |= app.versatz.schritt(0.0, dt, effekte::sortieren_feder(an), 0.1);
         let punkt_ziel = if app.laeuft && punkte_an { 1.0 } else { 0.0 };
-        bewegt |= app.punkt.schritt(punkt_ziel, dt, anim::POP, 0.005);
-        if app.huepfen.is_some() {
+        bewegt |= app.punkt.schritt(punkt_ziel, dt, effekte::laufend_feder(&an.laufend), 0.005);
+        if app.huepfen.is_some() || app.stups.is_some() {
             bewegt = true;
         }
     }
-
-    // Fertig ausgeblendete Icons rauswerfen
-    if dock.apps.iter().any(|a| a.wird_entfernt && a.da.wert < 0.01) {
-        dock.apps.retain(|a| !(a.wird_entfernt && a.da.wert < 0.01));
-        dock.neu_ordnen = true;
+    // "Hüpfer" beim Drüberfahren: einmal, sobald die Maus auf ein neues Icon kommt
+    if hover != dock.hover_zuletzt {
+        if let Some(app) = hover.filter(|_| hz.huepfer).and_then(|k| dock.apps.get_mut(k)) {
+            app.stups = Some(jetzt);
+            bewegt = true;
+        }
+        dock.hover_zuletzt = hover;
     }
 
     // ── Layout: jedes Icon so lang wie sein Zoom, alles mittig ──
@@ -223,7 +235,7 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
         dock.luecke_stelle = stelle.min(dock.apps.len());
     }
     let luecke_ziel = if dock.ablage.as_ref().is_some_and(|a| a.stelle.is_some()) { 1.0 } else { 0.0 };
-    bewegt |= dock.luecke.schritt(luecke_ziel, dt, anim::POSITION, 0.002);
+    bewegt |= dock.luecke.schritt(luecke_ziel, dt, effekte::sortieren_feder(an), 0.002);
     let extra = (g + a) * dock.luecke.wert.max(0.0);
 
     let gesamt: f32 = laengen.iter().sum::<f32>() + luecken.iter().skip(1).sum::<f32>() + extra;
@@ -259,15 +271,23 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
             app.rect = Some(Rechteck { x: mitten[k] + app.versatz.wert - b / 2.0, y: kante + innen, b, h: g });
             continue;
         }
-        let groesse = g * app.zoom.wert * app.da.wert.max(0.0) * app.druck.wert;
-        let hoch = app.huepfen.and_then(|s| huepf_hoehe(s, g));
-        if hoch.is_none() {
+        // Alle Animationen zusammen: Kommen/Gehen, Klicken, Starten (siehe effekte.rs)
+        let start = app.huepfen.and_then(|s| effekte::starten(&an.starten, s.elapsed().as_secs_f32()));
+        if start.is_none() {
             app.huepfen = None;
         }
-        let basis = kante + innen + g * (1.0 - app.druck.wert) / 2.0;
+        let huepfer = app.stups.and_then(|s| effekte::hover_huepfer(&an.hover, s.elapsed().as_secs_f32()));
+        if huepfer.is_none() {
+            app.stups = None;
+        }
+        let v = effekte::erscheinen(an, app.da.wert, app.wird_entfernt && !app.eintrag.ist_trenner())
+            .mit(effekte::klick(&an.klick, app.druck.wert))
+            .mit(start.unwrap_or_default());
+        app.aussehen = v;
+        let groesse = g * app.zoom.wert * v.skala;
         app.rect = Some(Rechteck {
-            x: mitten[k] + app.versatz.wert - groesse / 2.0,
-            y: basis + hoch.unwrap_or(0.0),
+            x: mitten[k] + app.versatz.wert - groesse / 2.0 + v.du * g,
+            y: kante + innen + v.dw * g + app.hoch.wert + huepfer.unwrap_or(0.0) * g,
             b: groesse,
             h: groesse,
         });
@@ -313,7 +333,7 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
 
     // ── Verpuffende Icons ──────────────────────────────────
     for v in dock.verpuffen.iter_mut() {
-        bewegt |= v.rest.schritt(0.0, dt, anim::SANFT, 0.01);
+        bewegt |= v.rest.schritt(0.0, dt, effekte::verpuffen_feder(an), 0.01);
     }
     dock.verpuffen.retain(|v| v.rest.wert > 0.01);
 
@@ -345,14 +365,15 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
         }
     }
     if let Some(t) = dock.tipp.as_mut() {
-        bewegt |= t.schritt(dt, dock.skalierung, &umfeld.bereich);
+        bewegt |= t.schritt(dt, dock.skalierung, &umfeld.bereich, &an.namensschild);
     }
 
     // ── Ganzes Dock ein-/ausblenden ────────────────────────
-    bewegt |= dock.sicht.schritt(if dock.zeigen { 1.0 } else { 0.0 }, dt, anim::SANFT, 0.01);
+    let sicht_art = effekte::einblenden_feder(&an.einblenden, false);
+    bewegt |= dock.sicht.schritt(if dock.zeigen { 1.0 } else { 0.0 }, dt, sicht_art, 0.01);
 
     // ── Malen ──────────────────────────────────────────────
-    zeichnen(dock, &achse, g, kante, ausloeser);
+    zeichnen(dock, &achse, g, kante, ausloeser, an);
 
     // Fertig ausgeblendet → Fenster verstecken, Speicher frei, schlafen
     if !dock.zeigen && dock.sicht.wert <= 0.0 {
@@ -404,12 +425,23 @@ pub(super) fn maus_haelt_dock(dock: &Dock, u: f32, w: f32) -> bool {
 
 /// Malt alles ins Fenster. Das Fenster ist etwas größer als das Dock, damit vergrößerte
 /// und hüpfende Icons nach innen hin Platz haben (der Rest ist durchsichtig).
-pub(super) fn zeichnen(dock: &mut Dock, achse: &Achse, g: f32, kante: f32, ausloeser: Rechteck) {
+pub(super) fn zeichnen(dock: &mut Dock, achse: &Achse, g: f32, kante: f32, ausloeser: Rechteck, an: &Animationen) {
     let s = dock.skalierung;
-    let platz = g * (dock.e.hover_zoom - 1.0) + g * HUEPF_HOEHE + 12.0 * s;
+    let platz = g * (dock.e.hover_zoom - 1.0) + 12.0 * s;
 
-    // Fensterfläche in Dock-Koordinaten → Bildschirm
-    let mut flaeche = Rechteck { x: dock.bg.x - 4.0, y: kante - 2.0, b: dock.bg.b + 8.0, h: dock.bg.h + platz + 2.0 };
+    // Fensterfläche in Dock-Koordinaten: das Dock + Platz für die Vergrößerung — und groß genug
+    // für alles, was gerade hüpft, fällt, leuchtet oder verpufft (je nach Animation verschieden)
+    let (mut von_u, mut bis_u) = (dock.bg.x - 4.0, dock.bg.x + dock.bg.b + 4.0);
+    let mut bis_w = dock.bg.y + dock.bg.h + platz + 2.0;
+    let mut dazu = |r: Rechteck| {
+        let r = r.vergroessert((r.b * 0.22).max(6.0 * s)); // Rand für Leuchten & Hover-Kachel
+        von_u = von_u.min(r.x);
+        bis_u = bis_u.max(r.x + r.b);
+        bis_w = bis_w.max(r.y + r.h);
+    };
+    dock.apps.iter().filter_map(|a| a.rect).for_each(&mut dazu);
+    dock.verpuffen.iter().for_each(|v| dazu(v.rect.vergroessert(v.rect.b * 0.6)));
+    let mut flaeche = Rechteck { x: von_u, y: kante - 2.0, b: bis_u - von_u, h: bis_w - (kante - 2.0) };
     if dock.auto_ausblenden {
         // Fenster reicht immer bis an den Rand (für den Auslöse-Streifen) — aber nie darüber
         // hinaus: Was in den Rand gefahren ist, wird einfach abgeschnitten.
@@ -449,28 +481,14 @@ pub(super) fn zeichnen(dock: &mut Dock, achse: &Achse, g: f32, kante: f32, auslo
     l.abgerundet(
         lokal(dock.bg),
         dock.e.ecken_radius * s,
-        RAND_BREITE * s,
+        dock.e.rand_breite.max(0.0) * s,
         farbe(dock.e.hintergrund),
         farbe(dock.e.rand),
     );
 
     // Leeres Dock: ein "+" als Hinweis, dass man hier etwas ablegen kann
     if dock.apps.is_empty() {
-        let mitte = lokal(dock.bg).mitte();
-        let (lang, dick) = (g * 0.36, (2.0 * s).max(2.0));
-        let weiss = Farbe { r: 255, g: 255, b: 255, a: 110 };
-        l.kachel(
-            Rechteck { x: mitte.0 - lang / 2.0, y: mitte.1 - dick / 2.0, b: lang, h: dick },
-            dick / 2.0,
-            weiss,
-            1.0,
-        );
-        l.kachel(
-            Rechteck { x: mitte.0 - dick / 2.0, y: mitte.1 - lang / 2.0, b: dick, h: lang },
-            dick / 2.0,
-            weiss,
-            1.0,
-        );
+        male_leer_plus(&mut l, lokal(dock.bg).mitte(), g, s);
     }
 
     // 2) Hover-Kacheln + Icons
@@ -482,29 +500,30 @@ pub(super) fn zeichnen(dock: &mut Dock, achse: &Achse, g: f32, kante: f32, auslo
             continue; // kommt zum Schluss obendrauf
         }
         if app.eintrag.ist_trenner() {
-            male_trenner(&mut l, &dock.e, lokal(trenner_linie(r, s)), app.da.wert.clamp(0.0, 1.0));
+            male_trenner(&mut l, &lokal, r, an.trennlinie, s, &dock.e, app.da.wert.clamp(0.0, 1.0));
             continue;
         }
-        if app.kachel.wert > 0.01 {
-            let kachel = r.vergroessert(4.0 * s * app.zoom.wert);
-            l.kachel(lokal(kachel), kachel.b * 0.24, farbe(dock.e.hover_farbe), app.kachel.wert);
+        let v = app.aussehen;
+        let glanz = app.glanz.wert + v.glanz;
+        if glanz > 0.01 {
+            male_glanz(&mut l, lokal(r), stil.akzent, glanz * v.deck);
         }
-        male_app(&mut l, app, lokal(r), g, app.da.wert.clamp(0.0, 1.0));
+        let kachel_deck = (app.kachel.wert + v.hell).min(1.0);
+        if kachel_deck > 0.01 {
+            let kachel = r.vergroessert(4.0 * s * app.zoom.wert);
+            l.kachel(lokal(kachel), kachel.b * 0.24, farbe(dock.e.hover_farbe), kachel_deck * v.deck);
+            if v.hell > 1.0 {
+                // Klick "Aufhellen": noch eine helle Schicht drüber
+                let weiss = Farbe { r: 255, g: 255, b: 255, a: 40 };
+                l.kachel(lokal(kachel), kachel.b * 0.24, weiss, (v.hell - 1.0).min(1.0));
+            }
+        }
+        male_app(&mut l, app, lokal(r), g, v.deck);
 
-        // Balken für laufende Apps: sitzt an der Icon-Kante und ragt halb ins Icon hinein.
-        // Unten/oben: immer optisch UNTER dem Icon. Links/rechts: zur Bildschirmkante hin.
+        // Anzeige für laufende Apps
         if app.punkt.wert > 0.01 {
-            let p = app.punkt.wert.max(0.0);
-            let dicke = (r.b * 0.085).max(4.5 * s);
-            let laenge = (r.b * 0.32 * p).max(dicke * p.min(1.0));
-            let einzug = r.h * 0.07; // Icons haben meist etwas leeren Rand → ein Stück nach innen
-            let mitte_w = if dock.kante == Kante::Oben { r.y + r.h - einzug } else { r.y + einzug };
-            let balken = Rechteck { x: r.x + r.b / 2.0 - laenge / 2.0, y: mitte_w - dicke / 2.0, b: laenge, h: dicke };
-            let deck = app.da.wert.clamp(0.0, 1.0);
-            // feiner Kontrast-Rand, dann der Balken selbst
-            let aussen = balken.vergroessert(1.2 * s);
-            l.kachel(lokal(aussen), aussen.h.min(aussen.b) / 2.0, stil.kontrast, deck);
-            l.kachel(lokal(balken), dicke / 2.0, stil.akzent, deck);
+            let deck = v.deck.min(app.da.wert.clamp(0.0, 1.0));
+            male_laeuft(&mut l, &lokal, r, dock.kante, an.punkt, &an.laufend, app.punkt.wert, deck, s, &stil);
         }
     }
 
@@ -519,19 +538,20 @@ pub(super) fn zeichnen(dock: &mut Dock, achse: &Achse, g: f32, kante: f32, auslo
             let verblassen = if z.ziel_dock.is_some() { 0.45 } else { 0.7 };
             if app.eintrag.ist_trenner() {
                 let platz = Rechteck { x: z.u.wert - g * TRENNER_BREITE / 2.0, y: r.y, b: g * TRENNER_BREITE, h: g };
-                male_trenner(&mut l, &dock.e, lokal(trenner_linie(platz, s)), 1.0 - verblassen * z.raus.wert);
+                male_trenner(&mut l, &lokal, platz, an.trennlinie, s, &dock.e, 1.0 - verblassen * z.raus.wert);
             } else {
                 male_app(&mut l, app, lokal(r), g, 1.0 - verblassen * z.raus.wert);
             }
         }
     }
 
-    // 4) Verpuffende Icons: werden größer und verschwinden
+    // 4) Ins Leere gezogene Icons verschwinden (wie: Einstellung "Icon entfernen")
     for v in &dock.verpuffen {
-        let t = v.rest.wert;
-        let r = v.rect.vergroessert(v.rect.b * 0.25 * (1.0 - t));
+        let f = effekte::verpuffen(an, v.rest.wert.clamp(0.0, 1.0));
+        let r = v.rect.vergroessert(v.rect.b * (f.skala - 1.0) / 2.0);
+        let r = Rechteck { y: r.y + f.dw * v.rect.b, ..r };
         if let Some(icon) = &v.icon {
-            l.icon(icon, lokal(r), t * 0.8);
+            l.icon(icon, lokal(r), f.deck);
         }
     }
 
@@ -553,18 +573,154 @@ pub(super) fn zeichnen(dock: &mut Dock, achse: &Achse, g: f32, kante: f32, auslo
     dock.fenster_pos = (fenster_x, fenster_y);
 }
 
-/// Die eigentliche Linie innerhalb des Platzes einer Trennlinie (Dock-Koordinaten)
-pub(super) fn trenner_linie(platz: Rechteck, s: f32) -> Rechteck {
-    let dicke = (1.6 * s).max(1.5);
-    let (mu, mw) = platz.mitte();
-    Rechteck { x: mu - dicke / 2.0, y: mw - platz.h * 0.31, b: dicke, h: platz.h * 0.62 }
+/// Leeres Dock: ein "+" in der Mitte (`mitte` schon in Fenster-Pixeln)
+pub(crate) fn male_leer_plus(l: &mut Leinwand, mitte: (f32, f32), g: f32, s: f32) {
+    let (lang, dick) = (g * 0.36, (2.0 * s).max(2.0));
+    let weiss = Farbe { r: 255, g: 255, b: 255, a: 110 };
+    l.kachel(Rechteck { x: mitte.0 - lang / 2.0, y: mitte.1 - dick / 2.0, b: lang, h: dick }, dick / 2.0, weiss, 1.0);
+    l.kachel(Rechteck { x: mitte.0 - dick / 2.0, y: mitte.1 - lang / 2.0, b: dick, h: lang }, dick / 2.0, weiss, 1.0);
 }
 
-/// Trennlinie in der Randfarbe des Docks (etwas kräftiger, damit man sie sieht)
-pub(super) fn male_trenner(l: &mut Leinwand, e: &Einstellungen, r: Rechteck, deckkraft: f32) {
+/// Eine "Pille" (ganz rund an den Enden) — Rechteck in Dock-Koordinaten, Rundung passend zur
+/// Pixelgröße (die Vorschau rechnet in Punkten und malt in Pixeln)
+fn pille(l: &mut Leinwand, lokal: &dyn Fn(Rechteck) -> Rechteck, r: Rechteck, farbe: Farbe, deck: f32) {
+    let p = lokal(r);
+    l.kachel(p, p.b.min(p.h) / 2.0, farbe, deck);
+}
+
+/// Runder Punkt mit Mitte (u, w) und Durchmesser `d` (Dock-Koordinaten)
+fn kreis(u: f32, w: f32, d: f32) -> Rechteck {
+    Rechteck { x: u - d / 2.0, y: w - d / 2.0, b: d, h: d }
+}
+
+/// Anzeige für laufende Apps in einer der 6 Formen (effekte::PUNKTE), in der Akzentfarbe des
+/// Docks mit feinem Kontrast-Rand. Unten/oben: optisch UNTER dem Icon, links/rechts: zur
+/// Bildschirmkante hin. `r`: Icon (Dock-Koordinaten), `lokal`: → Pixel, `p`: Feder 0..1.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn male_laeuft(
+    l: &mut Leinwand,
+    lokal: &dyn Fn(Rechteck) -> Rechteck,
+    r: Rechteck,
+    kante: Kante,
+    form: u8,
+    e: &effekte::Effekt,
+    p: f32,
+    deck: f32,
+    s: f32,
+    stil: &Stil,
+) {
+    let (f, d2, versatz) = effekte::laufend(e, p);
+    let deck = deck * d2;
+    if f <= 0.001 || deck <= 0.001 {
+        return;
+    }
+    // Wo sitzt die Anzeige? Icons haben meist etwas leeren Rand → ein Stück ins Icon hinein
+    let oben = kante == Kante::Oben;
+    let richtung = if oben { 1.0 } else { -1.0 }; // weg vom Icon
+    let einzug = r.h * 0.07;
+    let mitte_w = if oben { r.y + r.h - einzug } else { r.y + einzug } + richtung * versatz * r.h;
+    let mu = r.x + r.b / 2.0;
+    let mit_rand = |l: &mut Leinwand, form: Rechteck| {
+        pille(l, lokal, form.vergroessert(1.2 * s), stil.kontrast, deck);
+        pille(l, lokal, form, stil.akzent, deck);
+    };
+    match form {
+        1 => {
+            // Punkt
+            let d = (r.b * 0.13).max(6.0 * s) * f.min(1.3);
+            mit_rand(l, kreis(mu, mitte_w, d));
+        }
+        2 => {
+            // Langer, dünner Strich
+            let dicke = (r.b * 0.05).max(3.0 * s);
+            let laenge = (r.b * 0.62 * f).max(dicke * f.min(1.0));
+            mit_rand(l, Rechteck { x: mu - laenge / 2.0, y: mitte_w - dicke / 2.0, b: laenge, h: dicke });
+        }
+        3 => {
+            // Leuchten: weicher Schein am Fuß des Icons
+            for i in 0..4 {
+                let k = i as f32;
+                let b = r.b * (0.45 + 0.12 * k) * f.min(1.3);
+                let h = (r.b * 0.06 + 2.0 * s) * (1.0 + 0.7 * k);
+                let farbe = Farbe { a: (150.0 / (1.0 + k * 1.4)) as u8, ..stil.akzent };
+                pille(l, lokal, Rechteck { x: mu - b / 2.0, y: mitte_w - h / 2.0, b, h }, farbe, deck);
+            }
+        }
+        4 => {
+            // Rahmen ums Icon
+            let p = lokal(r.vergroessert(1.5 * s));
+            let farbe = Farbe { a: 220, ..stil.akzent };
+            let durchsichtig = Farbe { a: 0, ..farbe };
+            let rand = (p.b.min(p.h) * 0.035).max(1.5);
+            let farbe = Farbe { a: (farbe.a as f32 * deck * f.min(1.0)) as u8, ..farbe };
+            l.abgerundet(p, p.b.min(p.h) * 0.24, rand, durchsichtig, farbe);
+        }
+        5 => {
+            // Punkt oben in der Ecke (wie ein Abzeichen)
+            let d = (r.b * 0.16).max(6.0 * s) * f.min(1.3);
+            let w = if oben { r.y + d * 0.55 } else { r.y + r.h - d * 0.55 };
+            mit_rand(l, kreis(r.x + r.b - d * 0.55, w, d));
+        }
+        _ => {
+            // Balken (so war es schon immer)
+            let dicke = (r.b * 0.085).max(4.5 * s);
+            let laenge = (r.b * 0.32 * f).max(dicke * f.min(1.0));
+            mit_rand(l, Rechteck { x: mu - laenge / 2.0, y: mitte_w - dicke / 2.0, b: laenge, h: dicke });
+        }
+    }
+}
+
+/// Leuchten hinter einem Icon (`r` schon in Pixeln) — mehrere weiche Schichten in der Akzentfarbe
+pub(crate) fn male_glanz(l: &mut Leinwand, r: Rechteck, farbe: Farbe, staerke: f32) {
+    let staerke = staerke.clamp(0.0, 1.5);
+    for i in (1..=4).rev() {
+        let k = i as f32;
+        let rr = r.vergroessert(r.b * 0.045 * k);
+        let a = (70.0 * staerke / k).min(255.0) as u8;
+        l.kachel(rr, rr.b * 0.3, Farbe { a, ..farbe }, 1.0);
+    }
+}
+
+/// Trennlinie in einer der 6 Formen (effekte::TRENNLINIEN), in der Randfarbe des Docks (etwas
+/// kräftiger, damit man sie sieht). `platz`: ihr Platz im Dock (Dock-Koordinaten).
+pub(crate) fn male_trenner(
+    l: &mut Leinwand,
+    lokal: &dyn Fn(Rechteck) -> Rechteck,
+    platz: Rechteck,
+    form: u8,
+    s: f32,
+    e: &Einstellungen,
+    deck: f32,
+) {
     let f = farbe(e.rand);
     let f = Farbe { a: ((f.a as u16 * 2).clamp(80, 200)) as u8, ..f };
-    l.kachel(r, r.b.min(r.h) / 2.0, f, deckkraft);
+    let d = (1.6 * s).max(1.5);
+    let (mu, mw) = platz.mitte();
+    let lang = platz.h * 0.62;
+    let linie = |u: f32, von: f32, bis: f32| Rechteck { x: u - d / 2.0, y: von, b: d, h: bis - von };
+    match form {
+        1 => {
+            // Gestrichelt: 4 kurze Stücke
+            let stueck = lang / 4.0;
+            for i in 0..4 {
+                let von = mw - lang / 2.0 + i as f32 * stueck + stueck * 0.2;
+                pille(l, lokal, linie(mu, von, von + stueck * 0.6), f, deck);
+            }
+        }
+        2 => pille(l, lokal, kreis(mu, mw, d * 3.4), f, deck),
+        3 => {
+            for k in [-0.32, 0.0, 0.32] {
+                pille(l, lokal, kreis(mu, mw + k * lang, d * 2.6), f, deck);
+            }
+        }
+        4 => {
+            for k in [-1.3, 1.3] {
+                pille(l, lokal, linie(mu + k * d, mw - lang / 2.0, mw + lang / 2.0), f, deck);
+            }
+        }
+        5 => {} // unsichtbar: nur die Lücke
+        _ => pille(l, lokal, linie(mu, mw - lang / 2.0, mw + lang / 2.0), f, deck),
+    }
 }
 
 /// Malt eine App: das passende Icon (normal oder groß), sonst einen Platzhalter.

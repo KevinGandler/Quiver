@@ -22,13 +22,16 @@ mod ereignisse; // Die Fenster-Prozeduren: hier kommen alle Windows-Nachrichten 
 mod malen; // Ein Bild vom Dock malen: Icons anordnen, Animationen, Hintergrund, Trennlinien, Puffer.
 mod maus; // Maus im Dock: Drüberfahren, Klicken, Icons umsortieren, Docks verschieben, Loslassen.
 mod menues; // Rechtsklick-Menüs: Dock-Menü und Tray-Menü.
-mod sichtbar;
-mod starten; // Programme starten (auch als Admin), Speicherort öffnen, Icon-Datei wählen. // Sichtbarkeit: ein-/ausblenden, Fensterebene (Desktop/oben), Vollbild, AppBar.
+mod papierkorb; // Der Papierkorb im Dock: Icon leer/voll, Dateien draufziehen = löschen, leeren.
+mod sichtbar; // Sichtbarkeit: ein-/ausblenden, Fensterebene (Desktop/oben), Vollbild, AppBar.
+mod starten; // Programme starten (auch als Admin), Speicherort öffnen, Icon-Datei wählen.
 
 use ablegen::*;
 pub use ablegen::{ablage_betreten, ablage_fallen, ablage_ueber, ablage_verlassen};
 use ereignisse::*;
 use malen::*;
+// Die Live-Vorschau im Einstellungsfenster malt mit genau denselben Bausteinen wie das Dock
+pub(crate) use malen::{male_glanz, male_laeuft, male_leer_plus, male_trenner};
 use maus::*;
 use menues::*;
 use sichtbar::*;
@@ -37,6 +40,7 @@ use starten::*;
 use crate::ablage::{self, Gezogen};
 use crate::anim::{self, Feder};
 use crate::config::{self, Allgemein, AppEintrag, Config, DockConfig, Einstellungen, Kante};
+use crate::effekte::{self, Animationen, Verformung};
 use crate::icons::{self, Icon};
 use crate::laufend::{self, Ziel};
 use crate::render::{Farbe, Leinwand, Rechteck};
@@ -70,12 +74,9 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 // Feste Werte (die verstellbaren stehen in config.rs / im Einstellungsfenster)
-const RAND_BREITE: f32 = 1.0; // Dicke des Rands
-const PLATZHALTER_FARBE: Farbe = Farbe { r: 120, g: 120, b: 130, a: 220 };
+pub(crate) const PLATZHALTER_FARBE: Farbe = Farbe { r: 120, g: 120, b: 130, a: 220 };
 const RAUSZIEH_ABSTAND: f32 = 40.0; // So weit aus dem Dock ziehen = Icon entfernen
-const HUEPF_DAUER: f32 = 0.9; // Sekunden, die ein Icon beim Starten hüpft
-const HUEPF_HOEHE: f32 = 0.38; // wie hoch (Anteil der Icon-Größe)
-const TRENNER_BREITE: f32 = 0.4; // Platz für eine Trennlinie (Anteil der Icon-Größe)
+pub(crate) const TRENNER_BREITE: f32 = 0.4; // Platz für eine Trennlinie (Anteil der Icon-Größe)
 const AUSLOESER: f32 = 3.0; // Automatisch ausblenden: so dick ist der unsichtbare Streifen am Rand
 const WEG_NACH: f32 = 0.5; // ... und nach so vielen Sekunden ohne Maus fährt das Dock weg
 
@@ -103,6 +104,8 @@ const TIMER_ZIEH_BILD: usize = 12;
 const TIMER_SPEICHER: usize = 13;
 /// Timer (Steuerfenster): alte Icons im Zwischenspeicher nach und nach frisch holen
 const TIMER_ICONS: usize = 14;
+/// Timer (Steuerfenster): kurz nach einer Meldung vom Papierkorb nachsehen, ob er voll ist
+const TIMER_PAPIERKORB: usize = 15;
 /// So lange (Sekunden) muss die Maus auf einem Icon ruhen, bis das Namensschild erscheint
 const TIPP_VERZOEGERUNG: f32 = 0.35;
 
@@ -133,6 +136,12 @@ struct DockApp {
     ziel: Ziel,   // woran wir erkennen, ob die App läuft
     laeuft: bool, // läuft sie gerade?
     punkt: Feder, // Punkt unter dem Icon (0 = weg, 1 = da)
+
+    // Einstellbare Animationen (effekte.rs)
+    hoch: Feder,            // beim Drüberfahren angehoben (Pixel)
+    glanz: Feder,           // beim Drüberfahren leuchtend (0..1)
+    stups: Option<Instant>, // "Hüpfer" beim Drüberfahren: seit wann
+    aussehen: Verformung,   // so wurde es zuletzt gemalt (Deckkraft, Leuchten ...)
 }
 
 impl DockApp {
@@ -155,6 +164,10 @@ impl DockApp {
             ziel: laufend::ziel_von(&eintrag_pfad),
             laeuft: false,
             punkt: Feder::neu(0.0),
+            hoch: Feder::neu(0.0),
+            glanz: Feder::neu(0.0),
+            stups: None,
+            aussehen: Verformung::default(),
         }
     }
 }
@@ -219,6 +232,7 @@ impl Achse {
 struct Ablage {
     gezogen: Vec<Gezogen>,
     nur_programme: bool,    // nur Programme/Verknüpfungen → immer aufnehmen
+    loeschbar: bool,        // echte Dateien, NICHT aus einem unserer Docks → dürfen in den Papierkorb
     stelle: Option<usize>,  // hier würde es eingefügt (Lücke)
     oeffnen: Option<usize>, // ... oder mit dieser App geöffnet
 }
@@ -259,6 +273,8 @@ struct Dock {
     luecke_stelle: usize,                 // ... vor welchem Eintrag
     sicht: Feder,                         // Deckkraft des ganzen Docks (für weiches Aus-/Einblenden)
     versteckt: Feder,                     // Automatisch ausblenden: 0 = da, 1 = ganz in den Rand gefahren
+    einfahren: Feder,                     // Dock erscheint "Hereingleiten": 1 = noch im Rand, 0 = da
+    hover_zuletzt: Option<usize>,         // Icon unter der Maus beim letzten Bild (für den "Hüpfer")
     weg_ab: Option<Instant>,              // ... seit wann die Maus nicht mehr am Dock ist
     hover_seit: Option<(usize, Instant)>, // seit wann die Maus auf welchem Icon ruht
     geaendert_um: Instant,                // wann zuletzt Einstellungen kamen (zum Abwarten beim Regler-Ziehen)
@@ -321,6 +337,7 @@ struct Zustand {
     docks: Vec<Dock>,
     namen: Vec<(u32, String)>, // Dock-Namen (nur zum Speichern)
     alle_sichtbar: bool,
+    papierkorb_voll: Option<bool>, // zuletzt gesehen (None = noch nie nachgesehen / kein Papierkorb im Dock)
 }
 
 thread_local! {
@@ -340,7 +357,7 @@ fn mit_dock<T>(fenster: HWND, f: impl FnOnce(&mut Dock) -> T) -> Option<T> {
     mit_zustand(|z| z.docks.iter_mut().find(|d| d.fenster == fenster).map(f)).flatten()
 }
 
-fn farbe(f: [u8; 4]) -> Farbe {
+pub(crate) fn farbe(f: [u8; 4]) -> Farbe {
     Farbe { r: f[0], g: f[1], b: f[2], a: f[3] }
 }
 
@@ -450,6 +467,7 @@ pub fn starte() -> Result<(), String> {
                 docks: Vec::new(),
                 namen: Vec::new(),
                 alle_sichtbar: true,
+                papierkorb_voll: None,
             });
         });
 
@@ -458,6 +476,7 @@ pub fn starte() -> Result<(), String> {
         dunkle_menues();
 
         config_neu_laden(true);
+        papierkorb::beobachten(steuer);
         tray::hinzufuegen(steuer);
         appbar(steuer, true);
 
@@ -547,7 +566,16 @@ unsafe fn dock_fenster() -> HWND {
 /// Liest die Config (neu) ein: legt neue Docks an, entfernt gelöschte, übernimmt Änderungen.
 /// Schon geladene Icons und ihre Animationen werden wiederverwendet.
 fn config_neu_laden(erster_start: bool) {
-    let mut config = config::lade();
+    // Beim Start: notfalls die Beispiel-Docks. Später (Nachricht vom Einstellungsfenster):
+    // Lässt sich die Datei nicht lesen, lieber alles lassen, wie es ist.
+    let mut config = if erster_start {
+        config::lade()
+    } else {
+        match config::lade_vorhanden() {
+            Some(c) => c,
+            None => return,
+        }
+    };
     // Pfade, die es nach einem App-Update nicht mehr gibt, gleich reparieren
     let mut repariert = false;
     for app in config.docks.iter_mut().flat_map(|d| d.apps.iter_mut()) {
@@ -606,6 +634,8 @@ fn config_neu_laden(erster_start: bool) {
                         zeigen: false,
                         sicht: Feder::neu(0.0),
                         versteckt: Feder::neu(0.0),
+                        einfahren: Feder::neu(0.0),
+                        hover_zuletzt: None,
                         weg_ab: None,
                         ablage: None,
                         luecke: Feder::neu(0.0),
@@ -681,7 +711,6 @@ fn config_neu_laden(erster_start: bool) {
             dock.skaliert_fuer = 0.0; // Icons beim nächsten Bild passend verkleinern
 
             // Ein-/Ausschalten (das eigentliche Zeigen/Verstecken macht sichtbarkeit_anwenden)
-            let _ = erster_start;
             dock.aktiv = dc.aktiv;
 
             dock.neu_ordnen = true;
@@ -693,6 +722,7 @@ fn config_neu_laden(erster_start: bool) {
 
         // Laufende Apps gleich neu prüfen (neue Icons sollen ihren Punkt bekommen)
         bald_pruefen();
+        papierkorb::bald_pruefen();
 
         // Gelöschte Docks: Fenster schließen
         for mut dock in alte_docks {
@@ -763,11 +793,21 @@ fn laufend_aktualisieren() {
     });
 }
 
-/// Alle Icons ploppen nacheinander auf (beim Start und beim Einblenden)
-fn aufploppen(dock: &mut Dock) {
+/// Das Dock erscheint (Start, Einblenden): je nach Einstellung ploppen die Icons nacheinander
+/// auf, gleitet das Dock herein ... (siehe effekte.rs, "Dock erscheint")
+fn aufploppen(dock: &mut Dock, e: &effekte::Effekt) {
+    let n = dock.apps.len();
     for (i, app) in dock.apps.iter_mut().enumerate() {
-        // Kurz nacheinander — aber auch bei vielen Icons insgesamt höchstens ~0,4 s Verzögerung
-        app.da = Feder::neu((-0.05 * i as f32).max(-0.4));
+        // Standard: kurz nacheinander — aber insgesamt höchstens ~0,4 s Verzögerung
+        if let Some(start) = effekte::einblenden_start(e, i, n) {
+            app.da = Feder::neu(start);
+        }
+    }
+    if effekte::einblenden_gleiten(e) {
+        dock.einfahren = Feder::neu(1.0);
+    }
+    if effekte::einblenden_sofort(e) {
+        dock.sicht = Feder::neu(1.0);
     }
 }
 
@@ -854,6 +894,7 @@ pub fn braucht_bild() -> bool {
 /// Für main.rs: ein Animationsbild für alle Docks, die gerade laufen
 pub fn naechstes_bild() {
     mit_zustand(|z| {
+        let an = z.allgemein.animationen;
         let flaechen: Vec<(usize, Rechteck)> =
             z.docks.iter().enumerate().filter(|(_, d)| d.aktiv && d.zeigen).map(|(i, d)| (i, d.bg_schirm)).collect();
         for i in 0..z.docks.len() {
@@ -861,7 +902,7 @@ pub fn naechstes_bild() {
                 // Umfeld nur für Docks berechnen, die gerade wirklich ein Bild brauchen
                 let umfeld = umfeld_fuer(z, i);
                 let andere: Vec<(usize, Rechteck)> = flaechen.iter().filter(|(k, _)| *k != i).copied().collect();
-                bild_malen(&mut z.docks[i], &andere, &umfeld);
+                bild_malen(&mut z.docks[i], &andere, &umfeld, &an);
             }
         }
         // Wurden Icons geladen und ist jetzt alles zur Ruhe gekommen? → in 2 s Speicher aufräumen
