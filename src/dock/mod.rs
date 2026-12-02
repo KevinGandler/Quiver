@@ -25,6 +25,7 @@ mod menues; // Rechtsklick-Menüs: Dock-Menü und Tray-Menü.
 mod papierkorb; // Der Papierkorb im Dock: Icon leer/voll, Dateien draufziehen = löschen, leeren.
 mod sichtbar; // Sichtbarkeit: ein-/ausblenden, Fensterebene (Desktop/oben), Vollbild, AppBar.
 mod starten; // Programme starten (auch als Admin), Speicherort öffnen, Icon-Datei wählen.
+mod ueber_explorer; // Programme vom Explorer starten lassen (damit sie nicht unter Quiver hängen).
 
 use ablegen::*;
 pub use ablegen::{ablage_betreten, ablage_fallen, ablage_ueber, ablage_verlassen};
@@ -48,7 +49,7 @@ use crate::tipp::{self, Tipp};
 use crate::{einstellungen, lage, tray};
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::time::Instant;
 use windows_sys::w;
@@ -579,6 +580,8 @@ fn config_neu_laden(erster_start: bool) {
     // Pfade, die es nach einem App-Update nicht mehr gibt, gleich reparieren
     let mut repariert = false;
     for app in config.docks.iter_mut().flat_map(|d| d.apps.iter_mut()) {
+        // Von Verknüpfungen eine Sicherheitskopie halten (falls jemand das Original löscht)
+        verknuepfung_sichern(&app.pfad);
         if app.pfad.contains(":\\") && !Path::new(&app.pfad).exists() {
             if let Some(neu) = icons::pfad_reparieren(&app.pfad) {
                 app.pfad = neu;
@@ -589,6 +592,8 @@ fn config_neu_laden(erster_start: bool) {
     if repariert {
         config::speichere(&config);
     }
+    // Kopien von Apps wegräumen, die nicht mehr im Dock sind (z. B. in den Einstellungen entfernt)
+    kopien_aufraeumen(config.docks.iter().flat_map(|d| d.apps.iter()).map(|a| a.pfad.as_str()));
 
     mit_zustand(|z| {
         let mut alte_docks = std::mem::take(&mut z.docks);
@@ -858,6 +863,14 @@ fn umfeld_fuer(z: &Zustand, i: usize) -> lage::Umfeld {
 
 /// Speichert alle Docks in die Config
 fn speichern(z: &Zustand) {
+    // Neue Verknüpfungen (gerade reingezogen) gleich sichern — das Original könnte gleich gelöscht werden
+    for app in z.docks.iter().flat_map(|d| d.apps.iter()) {
+        verknuepfung_sichern(&app.eintrag.pfad);
+    }
+    // ... und die Kopien entfernter Apps wegräumen (gerade rausgezogene zählen nicht mehr)
+    let pfade =
+        z.docks.iter().flat_map(|d| d.apps.iter().filter(|a| !a.wird_entfernt)).map(|a| a.eintrag.pfad.as_str());
+    kopien_aufraeumen(pfade);
     let name = |id: u32| z.namen.iter().find(|(i, _)| *i == id).map_or_else(|| "Dock".to_string(), |(_, n)| n.clone());
     config::speichere(&Config {
         allgemein: z.allgemein.clone(),

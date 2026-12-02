@@ -7,6 +7,7 @@
 use super::TITEL;
 use crate::config;
 use crate::dock::{STEUER_KLASSE, WM_CONFIG_NEU};
+use crate::sprache::tr;
 use std::path::PathBuf;
 use std::ptr::null;
 use windows_sys::Win32::Foundation::{HWND, RECT};
@@ -73,8 +74,10 @@ pub fn datei_dialog(speichern: bool) -> Option<String> {
             *z = c;
         }
     }
-    let filter: Vec<u16> = "Quiver-Sicherung (*.toml)\0*.toml\0Alle Dateien\0*.*\0\0".encode_utf16().collect();
-    let titel = breit(if speichern { "Einstellungen exportieren" } else { "Einstellungen importieren" });
+    let filter: Vec<u16> = format!("{}\0*.toml\0{}\0*.*\0\0", tr("Quiver-Sicherung (*.toml)"), tr("Alle Dateien"))
+        .encode_utf16()
+        .collect();
+    let titel = breit(if speichern { tr("Einstellungen exportieren") } else { tr("Einstellungen importieren") });
     let endung = breit("toml");
     unsafe {
         let mut d: OPENFILENAMEW = std::mem::zeroed();
@@ -102,12 +105,12 @@ pub fn waehlen(icon: bool) -> Option<String> {
     let mut puffer = [0u16; 1024];
     // Filter: Paare aus "Beschreibung" und "Muster", jeweils mit 0 getrennt, am Ende doppelt 0
     let filter = if icon {
-        "Bilder & Icons\0*.png;*.ico;*.jpg;*.jpeg;*.bmp;*.exe;*.dll\0Alle Dateien\0*.*\0\0"
+        format!("{}\0*.png;*.ico;*.jpg;*.jpeg;*.bmp;*.exe;*.dll\0{}\0*.*\0\0", tr("Bilder & Icons"), tr("Alle Dateien"))
     } else {
-        "Programme & Verknüpfungen\0*.exe;*.lnk;*.url;*.bat;*.cmd\0Alle Dateien\0*.*\0\0"
+        format!("{}\0*.exe;*.lnk;*.url;*.bat;*.cmd\0{}\0*.*\0\0", tr("Programme & Verknüpfungen"), tr("Alle Dateien"))
     };
     let filter: Vec<u16> = filter.encode_utf16().collect();
-    let titel = breit(if icon { "Eigenes Icon wählen" } else { "Programm oder Datei hinzufügen" });
+    let titel = breit(if icon { tr("Eigenes Icon wählen") } else { tr("Programm oder Datei hinzufügen") });
     unsafe {
         let mut d: OPENFILENAMEW = std::mem::zeroed();
         d.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;

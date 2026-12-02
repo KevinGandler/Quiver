@@ -18,6 +18,7 @@ use crate::effekte::{self, Animationen, Verformung};
 use crate::icons::{self, Icon};
 use crate::lage;
 use crate::render::{Leinwand, Rechteck};
+use crate::sprache::{tr, trf};
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::collections::HashMap;
 
@@ -717,14 +718,16 @@ impl Vorschau {
         }
 
         // ── Beschriftungen ──────────────────────────────────
+        // Das Maß zählt für die Info-Ecke wie das Dock: sie sucht sich eine Ecke, die beides frei lässt
+        let mut belegt = flaeche;
         if gekuerzt && abstand_p > 12.0 {
-            abstand_mass(&p, kante, bereich, bg, abstand_p, e.abstand_unten);
+            belegt = belegt.union(abstand_mass(&p, rahmen, kante, bereich, bg, abstand_p, e.abstand_unten));
         }
         // Die Info-Ecke tritt zurück, solange die Maus in der Vorschau ist (sie könnte sonst Zoom/Schild verdecken)
         let leise = ctx.animate_bool_with_time(antwort.id.with("leise"), antwort.hovered(), 0.2);
         let mut leiser = p.clone();
         leiser.multiply_opacity(1.0 - 0.8 * leise);
-        infoecke(&leiser, rahmen, flaeche, config, index, m, dock.aktiv);
+        infoecke(&leiser, rahmen, belegt, config, index, m, dock.aktiv);
 
         // Runde Ecken: die Ecken außerhalb mit der Fensterfarbe übermalen, dann ein feiner Rand
         let r = t::R_GROSS as f32;
@@ -931,7 +934,17 @@ fn namensschild(
 }
 
 /// Ist der Abstand zum Rand gekürzt dargestellt? Dann ein kleines Maß mit dem echten Wert.
-fn abstand_mass(p: &egui::Painter, kante: Kante, bereich: Rect, bg: Rechteck, abstand_p: f32, wert: i32) {
+/// Gibt die Fläche zurück, die Linie und Beschriftung belegen.
+#[allow(clippy::too_many_arguments)]
+fn abstand_mass(
+    p: &egui::Painter,
+    rahmen: Rect,
+    kante: Kante,
+    bereich: Rect,
+    bg: Rechteck,
+    abstand_p: f32,
+    wert: i32,
+) -> Rect {
     let u = bg.x - 14.0;
     let linie = abbilden(kante, bereich, Rechteck { x: u, y: 0.0, b: 1.0, h: abstand_p });
     let farbe = Color32::from_white_alpha(150);
@@ -946,9 +959,26 @@ fn abstand_mass(p: &egui::Painter, kante: Kante, bereich: Rect, bg: Rechteck, ab
     for e in [a, b_] {
         p.line_segment([e - quer, e + quer], s);
     }
-    let text_pos = linie.center() + if kante.waagrecht() { Vec2::new(-8.0, 0.0) } else { Vec2::new(0.0, -10.0) };
-    let ausrichtung = if kante.waagrecht() { egui::Align2::RIGHT_CENTER } else { egui::Align2::CENTER_BOTTOM };
-    p.text(text_pos, ausrichtung, format!("{wert} px"), t::normal(t::S_KLEIN), farbe);
+    let text = p.layout_no_wrap(format!("{wert} px"), t::normal(t::S_KLEIN), farbe);
+    let g = text.size();
+    let text_rect = if kante.waagrecht() {
+        // Links neben die Linie — ist da kein Platz (Dock ganz links), dann rechts daneben
+        let links = Rect::from_center_size(linie.center() - Vec2::new(8.0 + g.x / 2.0, 0.0), g);
+        if links.left() >= rahmen.left() + 4.0 {
+            links
+        } else {
+            Rect::from_center_size(linie.center() + Vec2::new(8.0 + g.x / 2.0, 0.0), g)
+        }
+    } else {
+        let oben = Rect::from_center_size(linie.center() - Vec2::new(0.0, 10.0 + g.y / 2.0), g);
+        if oben.top() >= rahmen.top() + 4.0 {
+            oben
+        } else {
+            Rect::from_center_size(linie.center() + Vec2::new(0.0, 10.0 + g.y / 2.0), g)
+        }
+    };
+    p.galley(text_rect.min, text, farbe);
+    Rect::from_two_pos(a, b_).expand(4.0).union(text_rect)
 }
 
 /// Kleine Ecke mit Bildschirm-Übersicht (wo sitzen die Docks?) und Maßstab
@@ -964,11 +994,15 @@ fn infoecke(p: &egui::Painter, rahmen: Rect, dock_flaeche: Rect, config: &Config
     // Text daneben
     let nummer = schirme.iter().position(|b| b.name == schirm.name).unwrap_or(0) + 1;
     let zeile1 = match (aktiv, schirme.len() > 1) {
-        (false, _) => "Ausgeschaltet".to_string(),
-        (true, true) => format!("Bildschirm {nummer}"),
-        (true, false) => "Vorschau".to_string(),
+        (false, _) => tr("Ausgeschaltet").to_string(),
+        (true, true) => trf("Bildschirm {nummer}", &[("nummer", &nummer)]),
+        (true, false) => tr("Vorschau").to_string(),
     };
-    let zeile2 = if m >= 0.995 { "Originalgröße".to_string() } else { format!("Verkleinert · {:.0} %", m * 100.0) };
+    let zeile2 = if m >= 0.995 {
+        tr("Originalgröße").to_string()
+    } else {
+        trf("Verkleinert · {prozent} %", &[("prozent", &format!("{:.0}", m * 100.0))])
+    };
     let schrift = t::normal(t::S_KLEIN);
     let text_b = [&zeile1, &zeile2]
         .iter()

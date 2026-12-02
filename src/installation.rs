@@ -8,6 +8,7 @@
 //
 // Klickt man dort auf "Deinstallieren", startet Windows "quiver.exe --deinstallieren".
 
+use crate::sprache::tr;
 use std::ptr::null_mut;
 use windows_sys::w;
 use windows_sys::Win32::System::Registry::{
@@ -76,13 +77,9 @@ pub fn registrieren() {
 /// "quiver.exe --deinstallieren": nachfragen, dann alles entfernen
 pub fn deinstallieren() {
     unsafe {
-        let frage = breit(
-            "Quiver wirklich deinstallieren?\n\n\
-             Das Dock wird beendet. Autostart, alle Docks und Einstellungen werden entfernt \
-             und quiver.exe wird gelöscht.\n\n\
-             Verknüpfungen auf deinem Desktop und deine Programme bleiben erhalten.",
-        );
-        if MessageBoxW(null_mut(), frage.as_ptr(), w!("Quiver deinstallieren"), MB_YESNO | MB_ICONQUESTION) != IDYES {
+        let frage = breit(tr("Quiver wirklich deinstallieren?\n\nDas Dock wird beendet. Autostart, alle Docks und Einstellungen werden entfernt und quiver.exe wird gelöscht.\n\nVerknüpfungen auf deinem Desktop und deine Programme bleiben erhalten."));
+        let titel = breit(tr("Quiver deinstallieren"));
+        if MessageBoxW(null_mut(), frage.as_ptr(), titel.as_ptr(), MB_YESNO | MB_ICONQUESTION) != IDYES {
             return;
         }
 
@@ -121,11 +118,7 @@ pub fn deinstallieren() {
             let _ = befehl.spawn();
         }
 
-        MessageBoxW(
-            null_mut(),
-            w!("Quiver wurde entfernt. Danke fürs Ausprobieren!"),
-            w!("Quiver"),
-            MB_OK | MB_ICONINFORMATION,
-        );
+        let danke = breit(tr("Quiver wurde entfernt. Danke fürs Ausprobieren!"));
+        MessageBoxW(null_mut(), danke.as_ptr(), w!("Quiver"), MB_OK | MB_ICONINFORMATION);
     }
 }

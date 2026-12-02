@@ -1,6 +1,7 @@
 // dock/menues.rs — Rechtsklick-Menüs: Dock-Menü und Tray-Menü.
 
 use super::*;
+use crate::sprache::{tr, trf};
 
 /// Zeigt unser eigenes Menü (im Look des Docks) und gibt die gewählte Nummer zurück (0 = nichts).
 pub(super) fn menue_zeigen(stil: &Stil, eintraege: &[(usize, String)]) -> usize {
@@ -68,52 +69,52 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
     let mut eintraege: Vec<(usize, String)> = Vec::new();
     match &treffer {
         Some((_, e, _)) if e.ist_trenner() => {
-            eintraege.push((ENTFERNEN, "Trennlinie entfernen".into()));
+            eintraege.push((ENTFERNEN, tr("Trennlinie entfernen").into()));
         }
         Some((_, e, _)) if e.ist_papierkorb() => {
-            eintraege.push((PAPIERKORB_OEFFNEN, "Papierkorb öffnen".into()));
+            eintraege.push((PAPIERKORB_OEFFNEN, tr("Papierkorb öffnen").into()));
             if icons::papierkorb_voll() {
-                eintraege.push((PAPIERKORB_LEEREN, "Papierkorb leeren …".into()));
+                eintraege.push((PAPIERKORB_LEEREN, tr("Papierkorb leeren …").into()));
             }
             eintraege.push((0, String::new()));
-            eintraege.push((UMBENENNEN, "Umbenennen …".into()));
-            eintraege.push((TRENNER_EINFUEGEN, "Trennlinie dahinter einfügen".into()));
+            eintraege.push((UMBENENNEN, tr("Umbenennen …").into()));
+            eintraege.push((TRENNER_EINFUEGEN, tr("Trennlinie dahinter einfügen").into()));
             eintraege.push((0, String::new()));
-            eintraege.push((ENTFERNEN, "Papierkorb aus dem Dock entfernen".into()));
+            eintraege.push((ENTFERNEN, tr("Papierkorb aus dem Dock entfernen").into()));
         }
         Some((_, e, _)) => {
             let echte_datei = !e.pfad.to_lowercase().starts_with("shell:");
             if laeuft {
-                eintraege.push((NEUES_FENSTER, "Neues Fenster öffnen".into()));
+                eintraege.push((NEUES_FENSTER, tr("Neues Fenster öffnen").into()));
             }
             if Path::new(&e.pfad).is_dir() {
-                eintraege.push((IM_EXPLORER, "Im Explorer öffnen".into()));
+                eintraege.push((IM_EXPLORER, tr("Im Explorer öffnen").into()));
             }
             if echte_datei && kann_dateien_oeffnen(&e.pfad) {
-                eintraege.push((ADMIN, "Als Administrator starten".into()));
+                eintraege.push((ADMIN, tr("Als Administrator starten").into()));
             }
             if echte_datei {
-                eintraege.push((SPEICHERORT, "Dateispeicherort öffnen".into()));
+                eintraege.push((SPEICHERORT, tr("Dateispeicherort öffnen").into()));
             }
             eintraege.push((0, String::new()));
-            eintraege.push((UMBENENNEN, "Umbenennen …".into()));
-            eintraege.push((ICON_WAEHLEN, "Eigenes Icon wählen …".into()));
+            eintraege.push((UMBENENNEN, tr("Umbenennen …").into()));
+            eintraege.push((ICON_WAEHLEN, tr("Eigenes Icon wählen …").into()));
             if e.icon.is_some() {
-                eintraege.push((ICON_ZURUECK, "Standard-Icon wiederherstellen".into()));
+                eintraege.push((ICON_ZURUECK, tr("Standard-Icon wiederherstellen").into()));
             }
-            eintraege.push((TRENNER_EINFUEGEN, "Trennlinie dahinter einfügen".into()));
+            eintraege.push((TRENNER_EINFUEGEN, tr("Trennlinie dahinter einfügen").into()));
             eintraege.push((0, String::new()));
             eintraege.push((ENTFERNEN, format!("\u{201E}{}\u{201C} entfernen", e.name)));
         }
         None => {
-            eintraege.push((TRENNER_EINFUEGEN, "Trennlinie hinzufügen".into()));
+            eintraege.push((TRENNER_EINFUEGEN, tr("Trennlinie hinzufügen").into()));
             if !hat_papierkorb {
-                eintraege.push((PAPIERKORB_DAZU, "Papierkorb hinzufügen".into()));
+                eintraege.push((PAPIERKORB_DAZU, tr("Papierkorb hinzufügen").into()));
             }
         }
     }
     eintraege.push((0, String::new()));
-    eintraege.push((EINSTELLUNGEN, "Einstellungen …".into()));
+    eintraege.push((EINSTELLUNGEN, tr("Einstellungen …").into()));
 
     let auswahl = menue_zeigen(&stil_fuer(Some(fenster)), &eintraege);
 
@@ -134,7 +135,9 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
     };
 
     match (auswahl, treffer) {
-        (ADMIN, Some((_, e, _))) => starte_mit(&e.pfad, None, true),
+        (ADMIN, Some((_, e, _))) => {
+            starte_mit(&e.pfad, None, true);
+        }
         (NEUES_FENSTER, Some((i, e, _))) => {
             mit_dock(fenster, |d| {
                 if let Some(app) = d.apps.get_mut(i) {
@@ -144,7 +147,9 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
             });
             starte_app(&e.pfad);
         }
-        (PAPIERKORB_OEFFNEN, _) => starte_app(config::PAPIERKORB),
+        (PAPIERKORB_OEFFNEN, _) => {
+            starte_app(config::PAPIERKORB);
+        }
         (PAPIERKORB_LEEREN, _) => papierkorb::leeren(fenster),
         (PAPIERKORB_DAZU, _) => {
             mit_zustand(|z| {
@@ -166,7 +171,9 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
             });
             papierkorb::bald_pruefen();
         }
-        (IM_EXPLORER, Some((_, e, _))) => starte_app(&e.pfad),
+        (IM_EXPLORER, Some((_, e, _))) => {
+            starte_app(&e.pfad);
+        }
         (SPEICHERORT, Some((_, e, _))) => speicherort_oeffnen(&e.pfad),
         (UMBENENNEN, Some((_, e, dock_id))) => {
             if let Ok(exe) = std::env::current_exe() {
@@ -225,14 +232,17 @@ pub(super) unsafe fn tray_menue(steuer: HWND) {
     let sichtbar = mit_zustand(|z| z.alle_sichtbar).unwrap_or(true);
     let mut eintraege = Vec::new();
     if let Some(neu) = crate::update::gefunden() {
-        eintraege.push((UPDATE, format!("\u{2B07}  Update {} installieren …", neu.version)));
+        eintraege.push((
+            UPDATE,
+            format!("\u{2B07}  {}", trf("Update {version} installieren …", &[("version", &neu.version)])),
+        ));
         eintraege.push((0, String::new()));
     }
     eintraege.extend([
-        (EINSTELLUNGEN, "Einstellungen …".to_string()),
-        (UMSCHALTEN, if sichtbar { "Docks ausblenden" } else { "Docks einblenden" }.to_string()),
+        (EINSTELLUNGEN, tr("Einstellungen …").to_string()),
+        (UMSCHALTEN, if sichtbar { tr("Docks ausblenden") } else { tr("Docks einblenden") }.to_string()),
         (0, String::new()),
-        (BEENDEN, "Quiver beenden".to_string()),
+        (BEENDEN, tr("Quiver beenden").to_string()),
     ]);
 
     match menue_zeigen(&stil_fuer(None), &eintraege) {

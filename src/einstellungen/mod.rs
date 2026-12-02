@@ -38,6 +38,7 @@ mod vorschau;
 pub use umbenennen::umbenennen;
 
 use crate::config::{self, Config, DockConfig};
+use crate::sprache::{tr, trf};
 use crate::{autostart, lage, update};
 use bausteine::Weich;
 use eframe::egui;
@@ -45,9 +46,9 @@ use std::sync::{Arc, Mutex};
 use thema as t;
 
 /// Fenstertitel — darüber findet das Dock ein schon offenes Einstellungsfenster
-pub const TITEL: &str = "Quiver – Einstellungen";
+pub const TITEL: &str = "Quiver – Einstellungen"; // nicht übersetzt: Quiver findet das Fenster an diesem Titel
 /// Titel des kleinen Umbenennen-Fensters (auch darüber schließt das Dock es beim Beenden)
-pub const TITEL_UMBENENNEN: &str = "Quiver – Umbenennen";
+pub const TITEL_UMBENENNEN: &str = "Quiver – Umbenennen"; // nicht übersetzt (siehe oben)
 
 /// Startet das Fenster und wartet, bis es geschlossen wird.
 pub fn starte() {
@@ -67,8 +68,10 @@ pub fn starte() {
         TITEL,
         optionen,
         Box::new(|cc| {
+            // Erst die Config (stellt auch die Sprache ein), dann die Schriften passend dazu
+            let app = EinstellungsApp::neu(&cc.egui_ctx);
             t::stil_setzen(&cc.egui_ctx);
-            Ok(Box::new(EinstellungsApp::neu(&cc.egui_ctx)))
+            Ok(Box::new(app))
         }),
     );
 }
@@ -96,10 +99,10 @@ impl Reiter {
 
     fn name(self) -> &'static str {
         match self {
-            Reiter::Apps => "Apps",
-            Reiter::Platzierung => "Platzierung",
-            Reiter::Aussehen => "Aussehen",
-            Reiter::Verhalten => "Verhalten",
+            Reiter::Apps => tr("Apps"),
+            Reiter::Platzierung => tr("Platzierung"),
+            Reiter::Aussehen => tr("Aussehen"),
+            Reiter::Verhalten => tr("Verhalten"),
         }
     }
 }
@@ -230,7 +233,7 @@ impl EinstellungsApp {
         let einstellungen = self.dock().einstellungen.clone();
         let mut neu = DockConfig {
             id: self.config.neue_id(),
-            name: format!("Dock {}", self.config.docks.len() + 1),
+            name: trf("Dock {nummer}", &[("nummer", &(self.config.docks.len() + 1))]),
             kante,
             aktiv: true,
             position: 0.5,
@@ -393,6 +396,9 @@ impl eframe::App for EinstellungsApp {
 
     // Wird nur aufgerufen, wenn sich etwas tut (Maus, Tastatur, Animation) — sonst 0 % CPU.
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Die Sprache gehört diesem Fenster: Beim Speichern wird die Datei neu gelesen (und mit ihr
+        // kurz die Sprache von dort) — darum hier jedes Bild die gewählte festhalten.
+        crate::sprache::setzen(&self.config.allgemein.sprache);
         let ctx = ui.ctx().clone();
         // Beim ersten Bild: dorthin, wo das Fenster zuletzt war (das Fenster ist da noch
         // komplett durchsichtig, weil es erst eingeblendet wird → kein sichtbarer Sprung)
@@ -437,7 +443,7 @@ impl eframe::App for EinstellungsApp {
         let jetzt = ctx.input(|i| i.time);
         if self.config != vorher && lage::config_ueberlappt(&self.config) && !lage::config_ueberlappt(&vorher) {
             self.config = vorher;
-            self.warnen(jetzt, "Würde ein anderes Dock überdecken");
+            self.warnen(jetzt, tr("Würde ein anderes Dock überdecken"));
         }
         if self.config != self.gespeichert {
             self.speichern(&ctx);

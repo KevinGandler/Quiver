@@ -6,6 +6,7 @@
 // Beschriftung — so wird nie etwas abgeschnitten oder überdeckt.
 
 use super::thema::{self as t, A1, A2, A3, A4, A5};
+use crate::sprache::tr;
 use eframe::egui::{
     self, emath::easing, Align, Color32, CornerRadius, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
@@ -507,7 +508,7 @@ fn wert_feld<T: egui::emath::Numeric>(ui: &mut egui::Ui, wert: &mut T, bereich: 
             p.rect_filled(rect, rund, t::FELD);
             p.rect_stroke(rect, rund, Stroke::new(1.0, t::mische(t::LINIE, t::STEUER_HOVER, h)), StrokeKind::Inside);
             p.text(rect.center(), egui::Align2::CENTER_CENTER, text, t::normal(t::S_HINWEIS), t::TEXT);
-            antwort.on_hover_text("Klicken und Wert eintippen").on_hover_cursor(egui::CursorIcon::Text);
+            antwort.on_hover_text(tr("Klicken und Wert eintippen")).on_hover_cursor(egui::CursorIcon::Text);
         }
     }
 }

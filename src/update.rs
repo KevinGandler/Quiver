@@ -8,6 +8,7 @@
 // Für die Internet-Anfrage nehmen wir "WinHTTP" — das ist in Windows eingebaut, Quiver braucht
 // dafür keine zusätzliche Bibliothek.
 
+use crate::sprache::tr;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
@@ -282,19 +283,19 @@ pub fn installieren(neu: &NeueVersion, fortschritt: impl Fn(f32)) -> Result<(), 
         return mit_installer(setup, installiert, fortschritt);
     }
     if installiert {
-        return Err("Im Release ist kein Installer angehängt".into());
+        return Err(tr("Im Release ist kein Installer angehängt").into());
     }
     exe_austauschen(neu, fortschritt)
 }
 
 /// Neuen Installer herunterladen und unsichtbar ausführen
 fn mit_installer(url: &str, installiert: bool, fortschritt: impl Fn(f32)) -> Result<(), String> {
-    let daten = holen(url, 120 * 1024 * 1024, fortschritt).ok_or("Download fehlgeschlagen")?;
+    let daten = holen(url, 120 * 1024 * 1024, fortschritt).ok_or(tr("Download fehlgeschlagen"))?;
     if daten.len() < 100 * 1024 || !daten.starts_with(b"MZ") {
-        return Err("Der heruntergeladene Installer ist ungültig".into());
+        return Err(tr("Der heruntergeladene Installer ist ungültig").into());
     }
     let setup = std::env::temp_dir().join("QuiverSetup.exe");
-    std::fs::write(&setup, &daten).map_err(|_| "Installer konnte nicht gespeichert werden")?;
+    std::fs::write(&setup, &daten).map_err(|_| tr("Installer konnte nicht gespeichert werden"))?;
 
     // Nur-EXE-Version, die jetzt richtig installiert wird: merken, wo sie liegt (zum Aufräumen)
     if !installiert {
@@ -308,34 +309,34 @@ fn mit_installer(url: &str, installiert: bool, fortschritt: impl Fn(f32)) -> Res
     std::process::Command::new(&setup)
         .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", modus])
         .spawn()
-        .map_err(|_| "Installer startet nicht")?;
+        .map_err(|_| tr("Installer startet nicht"))?;
     Ok(())
 }
 
 /// Alter Weg (ohne Installer): quiver.exe direkt austauschen
 fn exe_austauschen(neu: &NeueVersion, fortschritt: impl Fn(f32)) -> Result<(), String> {
-    let url = neu.datei.as_ref().ok_or("Im Release ist keine quiver.exe angehängt")?;
-    let exe = std::env::current_exe().map_err(|_| "Programmpfad unbekannt")?;
+    let url = neu.datei.as_ref().ok_or(tr("Im Release ist keine quiver.exe angehängt"))?;
+    let exe = std::env::current_exe().map_err(|_| tr("Programmpfad unbekannt"))?;
     let neu_datei = exe.with_extension("exe.neu");
     let alt_datei = exe.with_extension("exe.alt");
 
-    let daten = holen(url, 80 * 1024 * 1024, fortschritt).ok_or("Download fehlgeschlagen")?;
+    let daten = holen(url, 80 * 1024 * 1024, fortschritt).ok_or(tr("Download fehlgeschlagen"))?;
     // Ein Windows-Programm beginnt immer mit "MZ" — sonst ist etwas schiefgelaufen
     if daten.len() < 100 * 1024 || !daten.starts_with(b"MZ") {
-        return Err("Die heruntergeladene Datei ist kein gültiges Programm".into());
+        return Err(tr("Die heruntergeladene Datei ist kein gültiges Programm").into());
     }
-    std::fs::write(&neu_datei, &daten).map_err(|_| "Keine Schreibrechte im Programmordner")?;
+    std::fs::write(&neu_datei, &daten).map_err(|_| tr("Keine Schreibrechte im Programmordner"))?;
 
     let _ = std::fs::remove_file(&alt_datei); // Rest von einem früheren Update
     std::fs::rename(&exe, &alt_datei).map_err(|_| {
         let _ = std::fs::remove_file(&neu_datei);
-        "quiver.exe konnte nicht ersetzt werden"
+        tr("quiver.exe konnte nicht ersetzt werden")
     })?;
     if std::fs::rename(&neu_datei, &exe).is_err() {
         let _ = std::fs::rename(&alt_datei, &exe); // zurück wie vorher
-        return Err("quiver.exe konnte nicht ersetzt werden".into());
+        return Err(tr("quiver.exe konnte nicht ersetzt werden").into());
     }
-    std::process::Command::new(&exe).arg("--nach-update").spawn().map_err(|_| "Neue Version startet nicht")?;
+    std::process::Command::new(&exe).arg("--nach-update").spawn().map_err(|_| tr("Neue Version startet nicht"))?;
     Ok(())
 }
 

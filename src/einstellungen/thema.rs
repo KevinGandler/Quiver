@@ -5,6 +5,7 @@
 // Willst du z. B. eine andere Akzentfarbe, reicht es, sie hier zu ändern.
 
 use eframe::egui::{self, Color32, CornerRadius, Stroke, Vec2};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 // ── Farben (dunkel) ─────────────────────────────────────────
@@ -110,6 +111,23 @@ fn schriften_laden(ctx: &egui::Context) {
     };
     let normal = laden("segoe", "segoeui.ttf");
     let halbfett = laden("segoe_fett", "seguisb.ttf");
+    // Chinesisch/Japanisch: Segoe UI hat diese Zeichen nicht. Die Windows-Schriften dafür sind
+    // groß (10–20 MB), darum nur, wenn sie gebraucht werden (Sprache oder Sprachauswahl offen).
+    // Die Schrift der eingestellten Sprache kommt zuerst (manche Zeichen sehen in CN/JP anders aus).
+    let mut asien: Vec<&str> = Vec::new();
+    if ASIEN.load(Ordering::Relaxed) {
+        let ja_zuerst = crate::sprache::aktiv().code == "ja";
+        let reihe = if ja_zuerst {
+            [("ja", "YuGothM.ttc"), ("zh", "msyh.ttc")]
+        } else {
+            [("zh", "msyh.ttc"), ("ja", "YuGothM.ttc")]
+        };
+        for (name, datei) in reihe {
+            if laden(name, datei) || (name == "ja" && laden(name, "meiryo.ttc")) {
+                asien.push(name);
+            }
+        }
+    }
 
     // Normale Schrift: Segoe UI zuerst, die eingebauten Schriften als Ersatz (z. B. für Sonderzeichen)
     let mut standard = schriften.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
@@ -120,13 +138,29 @@ fn schriften_laden(ctx: &egui::Context) {
     if halbfett {
         fett_liste.insert(0, "segoe_fett".into());
     }
+    for name in asien {
+        standard.push(name.into());
+        fett_liste.push(name.into());
+    }
     schriften.families.insert(FontFamily::Proportional, standard);
     schriften.families.insert(FontFamily::Name("fett".into()), fett_liste);
     ctx.set_fonts(schriften);
 }
 
+/// Chinesische/japanische Schrift dazuladen (einmal) — für die Sprachauswahl und für zh/ja
+pub fn asien_schriften(ctx: &egui::Context) {
+    if !ASIEN.swap(true, Ordering::Relaxed) {
+        schriften_laden(ctx);
+    }
+}
+
+static ASIEN: AtomicBool = AtomicBool::new(false);
+
 /// Stellt das ganze Aussehen von egui auf unseren Stil um (einmal beim Start).
 pub fn stil_setzen(ctx: &egui::Context) {
+    if matches!(crate::sprache::aktiv().code, "zh" | "ja") {
+        ASIEN.store(true, Ordering::Relaxed);
+    }
     schriften_laden(ctx);
     let mut stil = (*ctx.global_style()).clone();
     let v = &mut stil.visuals;

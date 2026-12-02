@@ -1,0 +1,40 @@
+name: Bug report
+description: Something doesn't work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for taking the time! German or English — both are fine.
+  - type: textarea
+    id: was
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: schritte
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Drag ... onto the dock
+        2. Click ...
+        3. ...
+  - type: input
+    id: version
+    attributes:
+      label: Quiver version
+      description: Settings → Updates & Info
+      placeholder: "0.20.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: "Windows 11 24H2"
+  - type: textarea
+    id: bilder
+    attributes:
+      label: Screenshots or video
+      description: Drag images or a short clip in here, if it helps.

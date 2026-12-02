@@ -12,6 +12,7 @@
 // Icon-Größe und Skalierung gleich wirken.
 
 use crate::anim::{self, Art};
+use crate::sprache::trk;
 use serde::{Deserialize, Serialize};
 
 /// Eine Animation: welche Variante + wie schnell + wie stark
@@ -56,10 +57,10 @@ pub struct Animationen {
     pub einfuegen: Effekt,    // neues Icon kommt dazu
     pub entfernen: Effekt,    // Icon wird entfernt
     pub sortieren: Effekt,    // Icons machen Platz / gleiten an ihren Platz
-    pub laufend: Effekt,      // Anzeige "läuft" erscheint
+    pub laufend: Effekt,      // Anzeige trk("läuft") erscheint
     pub namensschild: Effekt, // Namensschild erscheint
     pub einblenden: Effekt,   // Dock erscheint (Start, Strg+Alt+D, nach Vollbild)
-    pub ausblenden: Effekt,   // "Automatisch ausblenden": Dock fährt weg und zurück
+    pub ausblenden: Effekt,   // trk("Automatisch ausblenden"): Dock fährt weg und zurück
     pub trennlinie: u8,       // Form der Trennlinien (0–5)
     pub punkt: u8,            // Form der Anzeige für laufende Apps (0–5)
 }
@@ -84,68 +85,105 @@ pub struct Gruppe {
 }
 
 pub const HOVER: Gruppe = Gruppe {
-    titel: "Drüberfahren",
-    hinweis: "Wenn die Maus über ein Icon fährt",
-    namen: ["Vergrößern", "Anheben", "Vergrößern + Anheben", "Leuchten", "Hüpfer", "Nur Kachel"],
-    staerke: Some("Wie hoch / wie hell (die Vergrößerung selbst: Reiter Verhalten beim Dock)"),
+    titel: trk("Drüberfahren"),
+    hinweis: trk("Wenn die Maus über ein Icon fährt"),
+    namen: [
+        trk("Vergrößern"),
+        trk("Anheben"),
+        trk("Vergrößern + Anheben"),
+        trk("Leuchten"),
+        trk("Hüpfer"),
+        trk("Nur Kachel"),
+    ],
+    staerke: Some(trk("Wie hoch / wie hell (die Vergrößerung selbst: Reiter Verhalten beim Dock)")),
 };
 pub const KLICK: Gruppe = Gruppe {
-    titel: "Klicken",
-    hinweis: "Solange die Maustaste auf einem Icon gedrückt ist",
-    namen: ["Eindrücken", "Verblassen", "Runterdrücken", "Aufploppen", "Aufhellen", "Keine"],
-    staerke: Some("Wie tief / wie deutlich"),
+    titel: trk("Klicken"),
+    hinweis: trk("Solange die Maustaste auf einem Icon gedrückt ist"),
+    namen: [
+        trk("Eindrücken"),
+        trk("Verblassen"),
+        trk("Runterdrücken"),
+        trk("Aufploppen"),
+        trk("Aufhellen"),
+        trk("Keine"),
+    ],
+    staerke: Some(trk("Wie tief / wie deutlich")),
 };
 pub const STARTEN: Gruppe = Gruppe {
-    titel: "App starten",
-    hinweis: "Nach dem Klick, während die App startet",
-    namen: ["Zweimal hüpfen", "Einmal hüpfen", "Pulsieren", "Wackeln", "Aufleuchten", "Keine"],
-    staerke: Some("Wie hoch / wie weit"),
+    titel: trk("App starten"),
+    hinweis: trk("Nach dem Klick, während die App startet"),
+    namen: [
+        trk("Zweimal hüpfen"),
+        trk("Einmal hüpfen"),
+        trk("Pulsieren"),
+        trk("Wackeln"),
+        trk("Aufleuchten"),
+        trk("Keine"),
+    ],
+    staerke: Some(trk("Wie hoch / wie weit")),
 };
 pub const EINFUEGEN: Gruppe = Gruppe {
-    titel: "Icon hinzufügen",
-    hinweis: "Wenn eine neue App ins Dock kommt",
-    namen: ["Aufploppen", "Wachsen", "Einblenden", "Hereinfallen", "Aufsteigen", "Gummi"],
-    staerke: Some("Wie stark es federt / wie weit es herkommt"),
+    titel: trk("Icon hinzufügen"),
+    hinweis: trk("Wenn eine neue App ins Dock kommt"),
+    namen: [trk("Aufploppen"), trk("Wachsen"), trk("Einblenden"), trk("Hereinfallen"), trk("Aufsteigen"), trk("Gummi")],
+    staerke: Some(trk("Wie stark es federt / wie weit es herkommt")),
 };
 pub const ENTFERNEN: Gruppe = Gruppe {
-    titel: "Icon entfernen",
-    hinweis: "Wenn eine App aus dem Dock verschwindet",
-    namen: ["Schrumpfen", "Ausblenden", "Wegfallen", "Davonfliegen", "Verpuffen", "Sofort"],
-    staerke: Some("Wie weit / wie groß"),
+    titel: trk("Icon entfernen"),
+    hinweis: trk("Wenn eine App aus dem Dock verschwindet"),
+    namen: [
+        trk("Schrumpfen"),
+        trk("Ausblenden"),
+        trk("Wegfallen"),
+        trk("Davonfliegen"),
+        trk("Verpuffen"),
+        trk("Sofort"),
+    ],
+    staerke: Some(trk("Wie weit / wie groß")),
 };
 pub const SORTIEREN: Gruppe = Gruppe {
-    titel: "Platz machen",
-    hinweis: "Icons gleiten beim Umsortieren und Reinziehen zur Seite",
-    namen: ["Gleiten", "Weich", "Federnd", "Knackig", "Träge", "Sofort"],
+    titel: trk("Platz machen"),
+    hinweis: trk("Icons gleiten beim Umsortieren und Reinziehen zur Seite"),
+    namen: [trk("Gleiten"), trk("Weich"), trk("Federnd"), trk("Knackig"), trk("Träge"), trk("Sofort")],
     staerke: None,
 };
 pub const LAUFEND: Gruppe = Gruppe {
-    titel: "Laufende App",
-    hinweis: "Wie die Anzeige unter einer gestarteten App erscheint",
-    namen: ["Ploppen", "Wachsen", "Einblenden", "Hereingleiten", "Pulsieren", "Sofort"],
+    titel: trk("Laufende App"),
+    hinweis: trk("Wie die Anzeige unter einer gestarteten App erscheint"),
+    namen: [trk("Ploppen"), trk("Wachsen"), trk("Einblenden"), trk("Hereingleiten"), trk("Pulsieren"), trk("Sofort")],
     staerke: None,
 };
 pub const NAMENSSCHILD: Gruppe = Gruppe {
-    titel: "Namensschild",
-    hinweis: "Wie das Schild mit dem App-Namen erscheint",
-    namen: ["Gleiten", "Einblenden", "Weit gleiten", "Seitlich", "Federnd", "Sofort"],
-    staerke: Some("Wie weit es gleitet"),
+    titel: trk("Namensschild"),
+    hinweis: trk("Wie das Schild mit dem App-Namen erscheint"),
+    namen: [trk("Gleiten"), trk("Einblenden"), trk("Weit gleiten"), trk("Seitlich"), trk("Federnd"), trk("Sofort")],
+    staerke: Some(trk("Wie weit es gleitet")),
 };
 pub const EINBLENDEN: Gruppe = Gruppe {
-    titel: "Dock erscheint",
-    hinweis: "Beim Start, mit Strg + Alt + D und nach einem Spiel im Vollbild",
-    namen: ["Nacheinander", "Alle zusammen", "Von der Mitte", "Hereingleiten", "Nur einblenden", "Sofort"],
-    staerke: Some("Wie lange die Icons nacheinander warten"),
+    titel: trk("Dock erscheint"),
+    hinweis: trk("Beim Start, mit Strg + Alt + D und nach einem Spiel im Vollbild"),
+    namen: [
+        trk("Nacheinander"),
+        trk("Alle zusammen"),
+        trk("Von der Mitte"),
+        trk("Hereingleiten"),
+        trk("Nur einblenden"),
+        trk("Sofort"),
+    ],
+    staerke: Some(trk("Wie lange die Icons nacheinander warten")),
 };
 pub const AUSBLENDEN: Gruppe = Gruppe {
-    titel: "Automatisch ausblenden",
-    hinweis: "Wie ein Dock mit \"Automatisch ausblenden\" in den Rand fährt und zurückkommt",
-    namen: ["Gleiten", "Weich", "Federnd", "Knackig", "Träge", "Sofort"],
+    titel: trk("Automatisch ausblenden"),
+    hinweis: trk("Wie ein Dock mit \"Automatisch ausblenden\" in den Rand fährt und zurückkommt"),
+    namen: [trk("Gleiten"), trk("Weich"), trk("Federnd"), trk("Knackig"), trk("Träge"), trk("Sofort")],
     staerke: None,
 };
 
-pub const TRENNLINIEN: [&str; 6] = ["Linie", "Gestrichelt", "Punkt", "Drei Punkte", "Doppellinie", "Unsichtbar"];
-pub const PUNKTE: [&str; 6] = ["Balken", "Punkt", "Langer Strich", "Leuchten", "Rahmen", "Ecken-Punkt"];
+pub const TRENNLINIEN: [&str; 6] =
+    [trk("Linie"), trk("Gestrichelt"), trk("Punkt"), trk("Drei Punkte"), trk("Doppellinie"), trk("Unsichtbar")];
+pub const PUNKTE: [&str; 6] =
+    [trk("Balken"), trk("Punkt"), trk("Langer Strich"), trk("Leuchten"), trk("Rahmen"), trk("Ecken-Punkt")];
 
 // ═══════════════════════════════════════════════════════════════
 //  Rechnungen
@@ -159,7 +197,7 @@ pub struct Verformung {
     pub skala: f32, // Größe (1 = normal)
     pub deck: f32,  // Deckkraft (1 = voll)
     pub glanz: f32, // Leuchten hinter dem Icon (0 = keins)
-    pub hell: f32,  // Hover-Kachel kräftiger (Klick "Aufhellen")
+    pub hell: f32,  // Hover-Kachel kräftiger (Klick trk("Aufhellen"))
 }
 
 impl Default for Verformung {

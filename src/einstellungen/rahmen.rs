@@ -14,6 +14,7 @@ use super::bausteine::{self as b};
 use super::symbole;
 use super::thema::{self as t, A1, A2, A3, A4, A5, A6};
 use super::{EinstellungsApp, Installation, Seite};
+use crate::sprache::{tr, trf};
 use crate::update;
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
@@ -109,7 +110,9 @@ impl EinstellungsApp {
                 1 => symbole::maximieren(p, rect.center(), farbe),
                 _ => symbole::schliessen(p, rect.center(), farbe),
             }
-            let tipp = ["Minimieren", if self.maximiert { "Verkleinern" } else { "Maximieren" }, "Schließen"][nummer];
+            let tipp =
+                [tr("Minimieren"), if self.maximiert { tr("Verkleinern") } else { tr("Maximieren") }, tr("Schließen")]
+                    [nummer];
             if a.on_hover_text(tipp).clicked() {
                 let befehl = match nummer {
                     0 => egui::ViewportCommand::Minimized(true),
@@ -136,22 +139,24 @@ impl EinstellungsApp {
         let installation = self.installation_stand();
         let (text, farbe, tipp) = match &installation {
             Some(Installation::Laeuft(p)) if *p > 0.0 => (
-                format!("Wird installiert … {:.0} %", p * 100.0),
+                trf("Wird installiert … {prozent} %", &[("prozent", &format!("{:.0}", p * 100.0))]),
                 t::AKZENT,
-                "Bitte kurz warten — Quiver startet gleich neu".to_string(),
+                tr("Bitte kurz warten — Quiver startet gleich neu").to_string(),
             ),
             Some(Installation::Laeuft(_)) => (
-                "Wird installiert …".to_string(),
+                tr("Wird installiert …").to_string(),
                 t::AKZENT,
-                "Bitte kurz warten — Quiver startet gleich neu".to_string(),
+                tr("Bitte kurz warten — Quiver startet gleich neu").to_string(),
             ),
-            Some(Installation::Fehler(f)) => {
-                ("Update fehlgeschlagen".to_string(), t::ROT, format!("{f} — Klick öffnet die Download-Seite"))
-            }
+            Some(Installation::Fehler(f)) => (
+                tr("Update fehlgeschlagen").to_string(),
+                t::ROT,
+                trf("{fehler} — Klick öffnet die Download-Seite", &[("fehler", f)]),
+            ),
             None => (
-                format!("Update {} installieren", v.version),
+                trf("Update {version} installieren", &[("version", &v.version)]),
                 t::AKZENT,
-                format!("Version {} — lädt sie und startet Quiver neu", v.version),
+                trf("Version {version} — lädt sie und startet Quiver neu", &[("version", &v.version)]),
             ),
         };
         let schrift = t::normal(13.0);
@@ -238,7 +243,7 @@ impl EinstellungsApp {
                 *y += 24.0;
             }
         };
-        ueberschrift(&mut y, "Docks");
+        ueberschrift(&mut y, tr("Docks"));
         let eintrag = |liste: &mut Vec<(Ziel, Rect)>, y: &mut f32, ziel: Ziel| {
             liste.push((ziel, Rect::from_min_size(Pos2::new(x0, *y), Vec2::new(breite, t::NAV_HOEHE))));
             *y += t::NAV_HOEHE + 2.0;
@@ -256,7 +261,7 @@ impl EinstellungsApp {
                 Stroke::new(1.0, t::LINIE_FEIN),
             );
         }
-        ueberschrift(&mut y, "Programm");
+        ueberschrift(&mut y, tr("Programm"));
         eintrag(&mut liste, &mut y, Ziel::Allgemein);
         eintrag(&mut liste, &mut y, Ziel::Animationen);
         eintrag(&mut liste, &mut y, Ziel::Info);
@@ -320,7 +325,7 @@ impl EinstellungsApp {
                             let mf = t::mische(t::mische(t::TEXT_3, t::TEXT, mh), t::ROT, rot);
                             symbole::muell(&p, m_rect.center(), t::deckkraft(mf, zeigen));
                             text_ende = m_rect.left() - A1;
-                            let m_tipp = if scharf { "Nochmal klicken zum Löschen" } else { "Dock löschen" };
+                            let m_tipp = if scharf { tr("Nochmal klicken zum Löschen") } else { tr("Dock löschen") };
                             if m.on_hover_text(m_tipp).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 if scharf {
                                     weg = Some(i);
@@ -334,7 +339,7 @@ impl EinstellungsApp {
                         p.text(
                             Pos2::new(rect.right() - A3, rect.center().y),
                             egui::Align2::RIGHT_CENTER,
-                            "Aus",
+                            tr("Aus"),
                             t::normal(t::S_KLEIN),
                             t::TEXT_3,
                         );
@@ -345,15 +350,15 @@ impl EinstellungsApp {
                 }
                 Ziel::Neu => {
                     symbole::plus(&p, symbol_mitte, t::mische(t::TEXT_2, t::AKZENT, h));
-                    ("Neues Dock".into(), "Neues Dock".into())
+                    (tr("Neues Dock").into(), tr("Neues Dock").into())
                 }
                 Ziel::Allgemein => {
                     symbole::zahnrad(&p, symbol_mitte, farbe);
-                    ("Allgemein".into(), "Allgemein".into())
+                    (tr("Allgemein").into(), tr("Allgemein").into())
                 }
                 Ziel::Animationen => {
                     symbole::animation(&p, symbol_mitte, farbe);
-                    ("Animationen".into(), "Animationen".into())
+                    (tr("Animationen").into(), tr("Animationen").into())
                 }
                 Ziel::Info => {
                     symbole::info(&p, symbol_mitte, farbe);
@@ -366,8 +371,12 @@ impl EinstellungsApp {
                         p.circle_filled(punkt, 4.0, t::AKZENT);
                     }
                     (
-                        "Updates & Info".into(),
-                        if update_da { "Updates & Info — Update verfügbar".into() } else { "Updates & Info".into() },
+                        tr("Updates & Info").into(),
+                        if update_da {
+                            tr("Updates & Info — Update verfügbar").into()
+                        } else {
+                            tr("Updates & Info").into()
+                        },
                     )
                 }
             };
@@ -409,7 +418,7 @@ impl EinstellungsApp {
             p.text(
                 Pos2::new(x0 + A2 + 2.0, leiste.bottom() - A5),
                 egui::Align2::LEFT_CENTER,
-                format!("Version {}", env!("CARGO_PKG_VERSION")),
+                trf("Version {version}", &[("version", &env!("CARGO_PKG_VERSION"))]),
                 t::normal(t::S_KLEIN),
                 t::TEXT_3,
             );
@@ -444,7 +453,7 @@ impl EinstellungsApp {
             self.meldungen.warnung = None;
         }
         if let Some(seit) = self.meldungen.gespeichert_um {
-            if !meldung(ui, ecke, jetzt - seit, GESPEICHERT_SICHTBAR, "Gespeichert", false) {
+            if !meldung(ui, ecke, jetzt - seit, GESPEICHERT_SICHTBAR, tr("Gespeichert"), false) {
                 self.meldungen.gespeichert_um = None;
             }
         }

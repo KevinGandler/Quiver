@@ -285,6 +285,7 @@ unsafe fn prozess_pfad(fenster: HWND) -> Option<String> {
 }
 
 /// Wohin zeigt eine Verknüpfung (.lnk)? Über den Windows-Baustein "ShellLink".
+/// None, wenn die Verknüpfung Zusätze hat (dann startet die EXE etwas anderes, z. B. ein Spiel).
 /// (COM-Objekt: wir rufen seine Funktionen direkt über ihre Nummer in der Funktionstabelle auf.)
 fn verknuepfung_aufloesen(pfad: &str) -> Option<String> {
     const CLSID_SHELL_LINK: GUID = GUID::from_u128(0x00021401_0000_0000_C000_000000000046);
@@ -295,6 +296,7 @@ fn verknuepfung_aufloesen(pfad: &str) -> Option<String> {
     type Release = unsafe extern "system" fn(*mut c_void) -> u32;
     type Load = unsafe extern "system" fn(*mut c_void, *const u16, u32) -> i32;
     type GetPath = unsafe extern "system" fn(*mut c_void, *mut u16, i32, *mut c_void, u32) -> i32;
+    type GetArguments = unsafe extern "system" fn(*mut c_void, *mut u16, i32) -> i32;
 
     unsafe {
         let mut link: *mut c_void = null_mut();
@@ -307,6 +309,7 @@ fn verknuepfung_aufloesen(pfad: &str) -> Option<String> {
         let query: QueryInterface = std::mem::transmute(*tabelle.add(0));
         let release: Release = std::mem::transmute(*tabelle.add(2));
         let get_path: GetPath = std::mem::transmute(*tabelle.add(3));
+        let get_arguments: GetArguments = std::mem::transmute(*tabelle.add(10));
 
         let mut ergebnis = None;
         let mut datei: *mut c_void = null_mut();
@@ -324,7 +327,13 @@ fn verknuepfung_aufloesen(pfad: &str) -> Option<String> {
                     >= 0
                 {
                     let laenge = puffer.iter().position(|&z| z == 0).unwrap_or(0);
-                    if laenge > 0 {
+                    // Verknüpfung MIT Zusätzen (z. B. Valorant: RiotClientServices.exe
+                    // --launch-product=valorant)? Dann ist die EXE nur ein Starter für etwas
+                    // anderes — sie zu beobachten würde das falsche Programm treffen.
+                    let mut zusaetze = [0u16; 512];
+                    let hat_zusaetze = get_arguments(link, zusaetze.as_mut_ptr(), zusaetze.len() as i32) >= 0
+                        && zusaetze.iter().take_while(|&&z| z != 0).any(|&z| z != b' ' as u16);
+                    if laenge > 0 && !hat_zusaetze {
                         ergebnis = Some(String::from_utf16_lossy(&puffer[..laenge]));
                     }
                 }

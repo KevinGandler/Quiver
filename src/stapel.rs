@@ -15,6 +15,7 @@ use crate::icons::{self, Icon};
 use crate::lage;
 use crate::render::{Farbe, Leinwand, Rechteck};
 use crate::schrift::{self, TextMaske};
+use crate::sprache::{tr, trf};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -184,8 +185,11 @@ pub fn zeigen(stil: &Stil, anker: Rechteck, kante: Kante, ordner: &str) -> Optio
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| ordner.to_string_lossy().to_string());
     let titel = kurzer_text(&ordner_name, 14.0 * s, 600, breite - (2.0 * rand + 12.0 * s) as i32);
-    let fuss_wort =
-        if gesamt > n { format!("Alle {gesamt} im Explorer öffnen") } else { "Im Explorer öffnen".to_string() };
+    let fuss_wort = if gesamt > n {
+        trf("Alle {anzahl} im Explorer öffnen", &[("anzahl", &gesamt)])
+    } else {
+        tr("Im Explorer öffnen").to_string()
+    };
     let fuss_text = schrift::maske(&fuss_wort, 13.0 * s, 400);
     let fuss = Rechteck { x: rand, y: hoehe as f32 - rand - fuss_h, b: breite as f32 - 2.0 * rand, h: fuss_h };
 
@@ -374,7 +378,7 @@ fn malen(m: &mut Stapel) {
         z.text.malen(pixel, m.breite, m.hoehe, x, y, farbe, 0.9);
     }
     if m.zellen.is_empty() {
-        let leer = schrift::maske("Der Ordner ist leer", 13.0 * s, 400);
+        let leer = schrift::maske(tr("Der Ordner ist leer"), 13.0 * s, 400);
         let x = ((m.breite - leer.breite) / 2) as i32;
         leer.malen(pixel, m.breite, m.hoehe, x, (rand + 34.0 * s + 10.0 * s) as i32, farbe, 0.6);
     }

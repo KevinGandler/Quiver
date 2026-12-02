@@ -273,10 +273,24 @@ unsafe fn shell_eintrag_pfad(ganz: *const ITEMIDLIST) -> Option<String> {
     let analyse = name_von(ganz, SIGDN_DESKTOPABSOLUTEPARSING);
     let ziel = eigenschaft(ganz, &LINK_ZIEL);
     let kennung = eigenschaft(ganz, &APP_KENNUNG);
-    protokoll(&format!("Shell: datei={datei:?} analyse={analyse:?} ziel={ziel:?} kennung={kennung:?}"));
+    let zusaetze = eigenschaft(ganz, &LINK_ZUSAETZE).filter(|z| !z.trim().is_empty());
+    protokoll(&format!(
+        "Shell: datei={datei:?} analyse={analyse:?} ziel={ziel:?} kennung={kennung:?} zusaetze={zusaetze:?}"
+    ));
 
     if let Some(d) = datei.filter(|d| Path::new(d).exists()) {
         return Some(d);
+    }
+    // Verknüpfung MIT Zusätzen (z. B. Valorant = RiotClientServices.exe --launch-product=valorant,
+    // Discord = Update.exe --processStart Discord.exe): NICHT die nackte EXE nehmen — die würde
+    // ohne die Zusätze das Falsche starten. Stattdessen die Verknüpfung selbst.
+    if zusaetze.is_some() {
+        if let Some(n) = analyse.as_deref().and_then(startmenue_pfad) {
+            return Some(n);
+        }
+        if let Some(k) = kennung.clone() {
+            return Some(format!("shell:AppsFolder\\{k}"));
+        }
     }
     // Echte EXE — außer sie liegt in einem Versions-Ordner (z. B. ...\app-1.2.3\) und es gibt
     // eine App-Kennung: Dann lieber die Kennung, die überlebt auch Updates der App.
@@ -308,6 +322,9 @@ struct Schluessel {
 }
 /// System.Link.TargetParsingPath – wohin zeigt der Eintrag (z. B. C:\…\chrome.exe)
 const LINK_ZIEL: Schluessel = Schluessel { gruppe: GUID::from_u128(0xB9B4B3FC_2B51_4A42_B5D8_324146AFCF25), nummer: 2 };
+/// System.Link.Arguments – Zusätze der Verknüpfung (z. B. "--launch-product=valorant")
+const LINK_ZUSAETZE: Schluessel =
+    Schluessel { gruppe: GUID::from_u128(0x436F2667_14E2_4FEB_B30A_146C53B5B674), nummer: 100 };
 /// System.AppUserModel.ID – die App-Kennung (bei Store-Apps z. B. Microsoft.WindowsCalculator_…!App)
 const APP_KENNUNG: Schluessel =
     Schluessel { gruppe: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), nummer: 5 };
@@ -426,6 +443,8 @@ pub enum ZiehErgebnis {
     Abgelehnt,
     /// Mit Esc abgebrochen
     Abgebrochen,
+    /// Ging gar nicht erst los (z. B. Datei gibt es nicht mehr) → Icon bleibt im Dock
+    Fehler,
 }
 
 /// Startet das Windows-Drag & Drop für `pfad`. Kehrt erst zurück, wenn losgelassen wurde.
@@ -444,13 +463,13 @@ pub fn ziehen_starten(fenster: HWND, pfad: &str, bild: Option<&crate::icons::Ico
         let breit: Vec<u16> = pfad.encode_utf16().chain(std::iter::once(0)).collect();
         let mut adresse: *mut ITEMIDLIST = null_mut();
         if SHParseDisplayName(breit.as_ptr(), null_mut(), &mut adresse, 0, null_mut()) < 0 || adresse.is_null() {
-            return ZiehErgebnis::Abgelehnt;
+            return ZiehErgebnis::Fehler;
         }
         let mut eintrag: *mut c_void = null_mut();
         let ok = SHCreateItemFromIDList(adresse, &IID_ISHELLITEM, &mut eintrag);
         ILFree(adresse);
         if ok < 0 || eintrag.is_null() {
-            return ZiehErgebnis::Abgelehnt;
+            return ZiehErgebnis::Fehler;
         }
         let tabelle = *(eintrag as *const *const usize);
         let binden: BindToHandler = std::mem::transmute(*tabelle.add(3));
@@ -459,7 +478,7 @@ pub fn ziehen_starten(fenster: HWND, pfad: &str, bild: Option<&crate::icons::Ico
         let ok = binden(eintrag, null_mut(), &BHID_DATAOBJECT, &IID_IDATAOBJECT, &mut daten);
         freigeben_eintrag(eintrag);
         if ok < 0 || daten.is_null() {
-            return ZiehErgebnis::Abgelehnt;
+            return ZiehErgebnis::Fehler;
         }
 
         // 2) Unser Icon als Bild unter der Maus
@@ -562,8 +581,10 @@ pub fn startmenue_ziel(pfad: &str) -> Option<String> {
             return None;
         }
         let ziel = eigenschaft(adresse, &LINK_ZIEL);
+        // Mit Zusätzen startet die EXE etwas anderes (z. B. ein Spiel) → nicht beobachten
+        let zusaetze = eigenschaft(adresse, &LINK_ZUSAETZE).filter(|z| !z.trim().is_empty());
         ILFree(adresse);
-        ziel.filter(|z| z.to_lowercase().ends_with(".exe"))
+        ziel.filter(|z| z.to_lowercase().ends_with(".exe") && zusaetze.is_none())
     }
 }
 

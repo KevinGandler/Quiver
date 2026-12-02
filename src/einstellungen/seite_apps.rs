@@ -13,6 +13,7 @@ use crate::ablage::{self, Gezogen};
 use crate::config::AppEintrag;
 use crate::icons::{self, Icon};
 use crate::lage;
+use crate::sprache::{tr, trf};
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::collections::HashMap;
 use std::path::Path;
@@ -89,13 +90,13 @@ impl Apps {
 fn herkunft(e: &AppEintrag) -> String {
     let klein = e.pfad.to_lowercase();
     if e.ist_papierkorb() {
-        "Papierkorb von Windows".into()
+        tr("Papierkorb von Windows").into()
     } else if klein.starts_with(r"shell:appsfolder\") {
-        "App aus dem Startmenü".into()
+        tr("App aus dem Startmenü").into()
     } else if klein.starts_with("shell:") {
-        "Windows-Ordner".into()
+        tr("Windows-Ordner").into()
     } else if Path::new(&e.pfad).is_dir() {
-        format!("Ordner · {}", e.pfad)
+        trf("Ordner · {pfad}", &[("pfad", &e.pfad)])
     } else {
         e.pfad.clone()
     }
@@ -141,10 +142,14 @@ impl EinstellungsApp {
         let mut tun: Option<Tun> = None;
         let anzahl = liste.len();
         let apps = &mut self.config.docks[i].apps;
-        b::gruppe(ui, "Apps in diesem Dock", |g| {
+        b::gruppe(ui, tr("Apps in diesem Dock"), |g| {
             if anzahl == 0 {
                 g.frei(|ui| {
-                    b::hinweis(ui, "Noch leer. Füge unten Apps hinzu — oder zieh sie einfach aufs Dock.", t::TEXT_2);
+                    b::hinweis(
+                        ui,
+                        tr("Noch leer. Füge unten Apps hinzu — oder zieh sie einfach aufs Dock."),
+                        t::TEXT_2,
+                    );
                 });
             }
             for (k, eintrag) in apps.iter_mut().enumerate() {
@@ -185,13 +190,13 @@ impl EinstellungsApp {
         if let Some((dock_id, _, e)) = &self.apps.entfernt {
             if *dock_id == id {
                 let text = if e.ist_trenner() {
-                    "Trennlinie entfernt".to_string()
+                    tr("Trennlinie entfernt").to_string()
                 } else {
                     format!("\u{201E}{}\u{201C} entfernt", e.name)
                 };
                 let mut zurueck = false;
                 b::zeile(ui, &text, "", 120.0, |ui| {
-                    zurueck = b::knopf(ui, "Rückgängig", Art::Normal).clicked();
+                    zurueck = b::knopf(ui, tr("Rückgängig"), Art::Normal).clicked();
                 });
                 if zurueck {
                     if let Some((_, stelle, e)) = self.apps.entfernt.take() {
@@ -209,13 +214,20 @@ impl EinstellungsApp {
         let mut trenner = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = A2;
-            aus_startmenue = b::knopf(ui, "App hinzufügen …", Art::Primaer).clicked();
-            datei = b::knopf(ui, "Programm oder Datei …", Art::Normal).clicked();
-            trenner = b::knopf(ui, "Trennlinie", Art::Normal).clicked();
+            aus_startmenue = b::knopf(ui, tr("App hinzufügen …"), Art::Primaer).clicked();
+            datei = b::knopf(ui, tr("Programm oder Datei …"), Art::Normal).clicked();
+            trenner = b::knopf(ui, tr("Trennlinie"), Art::Normal).clicked();
         });
         ui.add_space(A2);
         let belegt = self.config.docks[i].apps.len();
-        b::hinweis(ui, &format!("Belegt: {belegt} von höchstens {max} Icons auf diesem Bildschirm"), t::TEXT_3);
+        b::hinweis(
+            ui,
+            &trf(
+                "Belegt: {anzahl} von höchstens {max} Icons auf diesem Bildschirm",
+                &[("anzahl", &belegt), ("max", &max)],
+            ),
+            t::TEXT_3,
+        );
         ui.add_space(A5);
         if aus_startmenue {
             self.auswahl_oeffnen(&ctx);
@@ -233,10 +245,10 @@ impl EinstellungsApp {
         // Papierkorb an/aus
         let vorher = self.config.docks[i].apps.iter().any(|a| a.ist_papierkorb());
         let mut an = vorher;
-        b::gruppe(ui, "Papierkorb", |g| {
+        b::gruppe(ui, tr("Papierkorb"), |g| {
             g.schalter(
-                "Papierkorb im Dock",
-                "Dateien draufziehen legt sie in den Papierkorb · Rechtsklick leert ihn",
+                tr("Papierkorb im Dock"),
+                tr("Dateien draufziehen legt sie in den Papierkorb · Rechtsklick leert ihn"),
                 &mut an,
             );
         });
@@ -254,11 +266,11 @@ impl EinstellungsApp {
         let d = &self.config.docks[i];
         let max = lage::max_icons(d.kante, &d.einstellungen, &umfeld);
         if !eintrag.ist_trenner() && d.apps.iter().any(|a| a.pfad.eq_ignore_ascii_case(&eintrag.pfad)) {
-            self.warnen(jetzt, &format!("\u{201E}{}\u{201C} ist schon in diesem Dock", eintrag.name));
+            self.warnen(jetzt, &trf("„{name}“ ist schon in diesem Dock", &[("name", &eintrag.name)]));
             return false;
         }
         if d.apps.len() >= max {
-            self.warnen(jetzt, "Dock ist voll — kein Platz mehr auf diesem Bildschirm");
+            self.warnen(jetzt, tr("Dock ist voll — kein Platz mehr auf diesem Bildschirm"));
             return false;
         }
         self.config.docks[i].apps.push(eintrag);
@@ -386,22 +398,22 @@ impl EinstellungsApp {
                 ui.painter().text(
                     Pos2::new(kopf.left(), kopf.center().y),
                     egui::Align2::LEFT_CENTER,
-                    "App hinzufügen",
+                    tr("App hinzufügen"),
                     t::fett(17.0),
                     t::TEXT,
                 );
                 let zu = Rect::from_center_size(Pos2::new(kopf.right() - 14.0, kopf.center().y), Vec2::splat(28.0));
                 let mut knopf_ui = ui.new_child(egui::UiBuilder::new().max_rect(zu));
                 if b::symbol_knopf(&mut knopf_ui, egui::Id::unique("auswahl_zu"), 28.0, false, symbole::schliessen)
-                    .on_hover_text("Schließen (Esc)")
+                    .on_hover_text(tr("Schließen (Esc)"))
                     .clicked()
                 {
                     schliessen = true;
                 }
-                let ziel = if dock_name.is_empty() { "Dock".to_string() } else { dock_name.clone() };
+                let ziel = if dock_name.is_empty() { tr("Dock").to_string() } else { dock_name.clone() };
                 b::hinweis(
                     &mut ui,
-                    &format!("Alle Apps aus dem Startmenü — ein Klick legt sie ins Dock \u{201E}{ziel}\u{201C}"),
+                    &trf("Alle Apps aus dem Startmenü — ein Klick legt sie ins Dock „{ziel}“", &[("ziel", &ziel)]),
                     t::TEXT_2,
                 );
                 ui.add_space(A1);
@@ -416,7 +428,7 @@ impl EinstellungsApp {
                     ui.painter().text(
                         suche.rect.left_center() + Vec2::new(A3 + 1.0, 0.0),
                         egui::Align2::LEFT_CENTER,
-                        "Suchen …",
+                        tr("Suchen …"),
                         t::normal(14.0),
                         t::TEXT_3,
                     );
@@ -429,7 +441,7 @@ impl EinstellungsApp {
                 let Some(apps) = auswahl.apps.as_ref() else {
                     ui.horizontal(|ui| {
                         ui.add(egui::Spinner::new().size(16.0).color(t::TEXT_2));
-                        ui.label(egui::RichText::new("Lade Apps aus dem Startmenü …").color(t::TEXT_2));
+                        ui.label(egui::RichText::new(tr("Lade Apps aus dem Startmenü …")).color(t::TEXT_2));
                     });
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                     return;
@@ -457,7 +469,7 @@ impl EinstellungsApp {
                 let mut liste_ui = ui.new_child(egui::UiBuilder::new().max_rect(liste_r));
                 liste_ui.spacing_mut().item_spacing.y = 0.0;
                 if treffer.is_empty() {
-                    b::hinweis(&mut liste_ui, "Nichts gefunden.", t::TEXT_2);
+                    b::hinweis(&mut liste_ui, tr("Nichts gefunden."), t::TEXT_2);
                 }
                 egui::ScrollArea::vertical().auto_shrink(false).id_salt("auswahl_liste").show_rows(
                     &mut liste_ui,
@@ -505,13 +517,13 @@ impl EinstellungsApp {
                             p.galley(Pos2::new(rect.left() + 44.0, rect.center().y - g.size().y / 2.0), g, t::TEXT);
                             let rechts = Pos2::new(rect.right() - A3, rect.center().y);
                             if schon {
-                                p.text(rechts, egui::Align2::RIGHT_CENTER, "Im Dock", t::normal(12.5), t::TEXT_3);
+                                p.text(rechts, egui::Align2::RIGHT_CENTER, tr("Im Dock"), t::normal(12.5), t::TEXT_3);
                                 symbole::haken(p, rechts - Vec2::new(58.0, 0.0), t::GRUEN, 1.6);
                             } else if h > 0.01 {
                                 p.text(
                                     rechts,
                                     egui::Align2::RIGHT_CENTER,
-                                    "+ Hinzufügen",
+                                    tr("+ Hinzufügen"),
                                     t::normal(12.5),
                                     t::deckkraft(t::AKZENT, h),
                                 );
@@ -527,17 +539,20 @@ impl EinstellungsApp {
                 ui.add_space(A2);
                 let (fuss, _) = ui.allocate_exact_size(Vec2::new(innen.width(), unten), Sense::hover());
                 let (zahl, farbe) = if voll {
-                    ("Dock ist voll — kein Platz mehr auf diesem Bildschirm".to_string(), t::GELB)
+                    (tr("Dock ist voll — kein Platz mehr auf diesem Bildschirm").to_string(), t::GELB)
                 } else if suchwort.is_empty() {
-                    (format!("{} Apps", apps.len()), t::TEXT_3)
+                    (trf("{anzahl} Apps", &[("anzahl", &apps.len())]), t::TEXT_3)
                 } else {
-                    (format!("{} von {} Apps", treffer.len(), apps.len()), t::TEXT_3)
+                    (
+                        trf("{treffer} von {anzahl} Apps", &[("treffer", &treffer.len()), ("anzahl", &apps.len())]),
+                        t::TEXT_3,
+                    )
                 };
                 ui.painter().text(fuss.left_center(), egui::Align2::LEFT_CENTER, zahl, t::normal(12.5), farbe);
                 let mut r = ui.new_child(
                     egui::UiBuilder::new().max_rect(fuss).layout(egui::Layout::right_to_left(egui::Align::Center)),
                 );
-                if b::knopf(&mut r, "Fertig", Art::Primaer).clicked() {
+                if b::knopf(&mut r, tr("Fertig"), Art::Primaer).clicked() {
                     schliessen = true;
                 }
             },
@@ -584,7 +599,7 @@ fn app_zeile(
         ui.painter().text(
             Pos2::new(text_x, rect.center().y),
             egui::Align2::LEFT_CENTER,
-            "Trennlinie",
+            tr("Trennlinie"),
             t::normal(t::S_ZEILE),
             t::TEXT_2,
         );
@@ -599,7 +614,7 @@ fn app_zeile(
         ui.painter().rect_filled(icon.expand(3.0), CornerRadius::same(t::R_MITTEL), t::deckkraft(t::FLAECHE_HOVER, h));
         icon_malen(ui.painter(), icon, textur);
         if mit_icon
-            && a.on_hover_text("Eigenes Icon wählen …").on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+            && a.on_hover_text(tr("Eigenes Icon wählen …")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
         {
             tun = Some(Tun::Icon(k));
         }
@@ -615,7 +630,7 @@ fn app_zeile(
                 .frame(egui::Frame::NONE)
                 .desired_width(text_b - 8.0)
                 .char_limit(40)
-                .hint_text("Name")
+                .hint_text(tr("Name"))
                 .id(egui::Id::unique(("app_name", eindeutig.clone()))),
         );
         let h = b::hover_anim(ui.ctx(), antwort.id.with("h"), antwort.hovered() || antwort.has_focus());
@@ -636,20 +651,20 @@ fn app_zeile(
                 StrokeKind::Inside,
             );
         }
-        antwort.on_hover_text("Klicken zum Umbenennen");
+        antwort.on_hover_text(tr("Klicken zum Umbenennen"));
 
         // Darunter: woher die App kommt (+ "Standard-Icon", falls ein eigenes gewählt ist)
         let y = rect.top() + 39.0;
         let mut platz = text_b;
         if e.icon.is_some() {
-            let zurueck = "Standard-Icon";
+            let zurueck = tr("Standard-Icon");
             let b_zurueck = ui.painter().layout_no_wrap(zurueck.into(), t::normal(12.0), t::AKZENT).size().x;
             platz -= b_zurueck + A3;
             let r = Rect::from_min_size(Pos2::new(text_x + platz + A3, y - 8.0), Vec2::new(b_zurueck, 16.0));
             let a = ui.interact(r, egui::Id::unique(("icon_zurueck", eindeutig.clone())), Sense::click());
             let farbe = if a.hovered() { t::mische(t::AKZENT, Color32::WHITE, 0.3) } else { t::AKZENT };
             ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, zurueck, t::normal(12.0), farbe);
-            if a.on_hover_text("Eigenes Icon entfernen").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            if a.on_hover_text(tr("Eigenes Icon entfernen")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 tun = Some(Tun::IconZurueck(k));
             }
         }
@@ -667,7 +682,7 @@ fn app_zeile(
     );
     r.spacing_mut().item_spacing.x = A1;
     if b::symbol_knopf(&mut r, egui::Id::unique(("app_weg", eindeutig.clone())), knopf, false, symbole::muell)
-        .on_hover_text("Aus dem Dock entfernen")
+        .on_hover_text(tr("Aus dem Dock entfernen"))
         .clicked()
     {
         tun = Some(Tun::Weg(k));
@@ -679,7 +694,7 @@ fn app_zeile(
         }
         let pfeil = |p: &egui::Painter, m: Pos2, f: Color32| symbole::pfeil(p, m, f, 1.0);
         if b::symbol_knopf(ui, egui::Id::unique(("app_runter", eindeutig.clone())), knopf, false, pfeil)
-            .on_hover_text("Nach hinten")
+            .on_hover_text(tr("Nach hinten"))
             .clicked()
         {
             tun = Some(Tun::Runter(k));
@@ -692,7 +707,7 @@ fn app_zeile(
         }
         let pfeil = |p: &egui::Painter, m: Pos2, f: Color32| symbole::pfeil(p, m, f, -1.0);
         if b::symbol_knopf(ui, egui::Id::unique(("app_hoch", eindeutig.clone())), knopf, false, pfeil)
-            .on_hover_text("Nach vorne")
+            .on_hover_text(tr("Nach vorne"))
             .clicked()
         {
             tun = Some(Tun::Hoch(k));

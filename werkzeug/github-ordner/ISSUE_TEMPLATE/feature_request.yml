@@ -1,0 +1,16 @@
+name: Idea / feature request
+description: Suggest something new or a better way to do something
+labels: [idea]
+body:
+  - type: textarea
+    id: idee
+    attributes:
+      label: Your idea
+      description: What should Quiver do?
+    validations:
+      required: true
+  - type: textarea
+    id: warum
+    attributes:
+      label: Why would it help you?
+      description: What are you trying to do, and what's missing today?

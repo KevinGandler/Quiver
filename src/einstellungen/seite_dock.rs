@@ -8,17 +8,18 @@ use super::thema::{self as t, A1, A2, A3, A4};
 use super::{EinstellungsApp, Reiter};
 use crate::config::{EigenerLook, Einstellungen, Kante};
 use crate::lage;
+use crate::sprache::{tr, trf, trk};
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
 /// Ein fertiger Look: Name, Hintergrund, Rand, Hover-Kachel
 type Look = (&'static str, [u8; 4], [u8; 4], [u8; 4]);
 
 const LOOKS: [Look; 5] = [
-    ("Dunkel", [25, 25, 30, 190], [255, 255, 255, 40], [255, 255, 255, 35]),
-    ("Glas", [255, 255, 255, 45], [255, 255, 255, 90], [255, 255, 255, 60]),
-    ("Mitternacht", [15, 23, 42, 220], [99, 102, 241, 120], [99, 102, 241, 70]),
-    ("Neon", [10, 10, 18, 215], [0, 255, 200, 170], [0, 255, 200, 60]),
-    ("Hell", [240, 240, 245, 215], [0, 0, 0, 30], [0, 0, 0, 25]),
+    (trk("Dunkel"), [25, 25, 30, 190], [255, 255, 255, 40], [255, 255, 255, 35]),
+    (trk("Glas"), [255, 255, 255, 45], [255, 255, 255, 90], [255, 255, 255, 60]),
+    (trk("Mitternacht"), [15, 23, 42, 220], [99, 102, 241, 120], [99, 102, 241, 70]),
+    (trk("Neon"), [10, 10, 18, 215], [0, 255, 200, 170], [0, 255, 200, 60]),
+    (trk("Hell"), [240, 240, 245, 215], [0, 0, 0, 30], [0, 0, 0, 25]),
 ];
 
 impl EinstellungsApp {
@@ -80,9 +81,9 @@ impl EinstellungsApp {
                 self.loeschen = None; // Maus weg → wieder entschärft
             }
             let tipp = if scharf {
-                "Nochmal klicken zum Löschen — die Apps darin sind dann auch weg"
+                tr("Nochmal klicken zum Löschen — die Apps darin sind dann auch weg")
             } else {
-                "Dock löschen"
+                tr("Dock löschen")
             };
             if a.on_hover_text(tipp).clicked() {
                 if scharf {
@@ -94,15 +95,15 @@ impl EinstellungsApp {
             r.add_space(A1);
         }
         let dock = &mut self.config.docks[i];
-        b::kippschalter(&mut r, &mut dock.aktiv).on_hover_text("Ausgeschaltete Docks behalten ihre Apps");
+        b::kippschalter(&mut r, &mut dock.aktiv).on_hover_text(tr("Ausgeschaltete Docks behalten ihre Apps"));
         if breite > 420.0 {
-            let text = if dock.aktiv { "Eingeschaltet" } else { "Ausgeschaltet" };
+            let text = if dock.aktiv { tr("Eingeschaltet") } else { tr("Ausgeschaltet") };
             r.label(egui::RichText::new(text).size(t::S_HINWEIS).color(t::TEXT_2));
         }
 
         // Links: Name — sieht aus wie ein Titel, ist aber ein Eingabefeld
         let schrift = t::fett(t::S_TITEL);
-        let anzeige = if dock.name.is_empty() { "Dock".to_string() } else { dock.name.clone() };
+        let anzeige = if dock.name.is_empty() { tr("Dock").to_string() } else { dock.name.clone() };
         let text_b = ui.painter().layout_no_wrap(anzeige, schrift.clone(), t::TEXT).size().x;
         let feld_b = (text_b + 30.0).clamp(80.0, (breite - rechts_b - A3).max(80.0));
         let links = Rect::from_min_max(zeile.min, Pos2::new(zeile.left() + feld_b, zeile.bottom()));
@@ -115,7 +116,7 @@ impl EinstellungsApp {
                 .frame(egui::Frame::NONE)
                 .desired_width(feld_b)
                 .char_limit(24)
-                .hint_text("Dock")
+                .hint_text(tr("Dock"))
                 .id(egui::Id::unique(("dock_name", id))),
         );
         let h = b::hover_anim(ui.ctx(), antwort.id.with("h"), antwort.hovered() || antwort.has_focus());
@@ -130,12 +131,13 @@ impl EinstellungsApp {
                 StrokeKind::Inside,
             );
         }
-        antwort.on_hover_text("Klicken zum Umbenennen");
+        antwort.on_hover_text(tr("Klicken zum Umbenennen"));
 
         // Untertitel: wo + wie viele Apps
         let dock = &self.config.docks[i];
         let anzahl = dock.apps.iter().filter(|a| !a.ist_trenner()).count();
-        let info = format!("{} · {anzahl} {}", ort_text(dock, &schirme), if anzahl == 1 { "App" } else { "Apps" });
+        let apps = if anzahl == 1 { tr("1 App").to_string() } else { trf("{anzahl} Apps", &[("anzahl", &anzahl)]) };
+        let info = format!("{} · {apps}", ort_text(dock, &schirme));
         ui.painter().text(
             Pos2::new(kopf.left(), kopf.top() + 46.0),
             egui::Align2::LEFT_CENTER,
@@ -171,13 +173,13 @@ impl EinstellungsApp {
         let umfeld = lage::umfeld_aus_config(&self.config, d);
 
         let dock = &mut self.config.docks[d];
-        b::gruppe(ui, "Ort", |g| {
+        b::gruppe(ui, tr("Ort"), |g| {
             let namen: Vec<&str> = Kante::ALLE.iter().map(|k| k.name()).collect();
             let jetzt = Kante::ALLE.iter().position(|k| *k == dock.kante).unwrap_or(0);
-            let tipp = "Hier sitzt schon ein anderes Dock";
+            let tipp = tr("Hier sitzt schon ein anderes Dock");
             if let Some(neu) = g.auswahl(
-                "Bildschirmkante",
-                "Links & rechts = senkrecht",
+                tr("Bildschirmkante"),
+                tr("Links & rechts = senkrecht"),
                 egui::Id::unique(("kante", id)),
                 &namen,
                 jetzt,
@@ -191,7 +193,7 @@ impl EinstellungsApp {
                     .iter()
                     .enumerate()
                     .map(|(i, b)| {
-                        let haupt = if b.haupt { " (Hauptbildschirm)" } else { "" };
+                        let haupt = if b.haupt { tr(" (Hauptbildschirm)") } else { "" };
                         format!("{} = {}{haupt}", i + 1, b.aufloesung())
                     })
                     .collect::<Vec<_>>()
@@ -201,7 +203,7 @@ impl EinstellungsApp {
                 let jetzt = schirme.iter().position(|b| b.name == mein_schirm.name).unwrap_or(0);
                 let hinweis = info;
                 if let Some(neu) = g.auswahl(
-                    "Bildschirm",
+                    tr("Bildschirm"),
                     &hinweis,
                     egui::Id::unique(("schirm", id)),
                     &namen,
@@ -215,37 +217,37 @@ impl EinstellungsApp {
         });
 
         let max_abstand = lage::max_abstand_einstellung(dock.kante, &dock.einstellungen, &umfeld).max(0);
-        let entlang = if dock.kante.waagrecht() { "Links / rechts" } else { "Oben / unten" };
+        let entlang = if dock.kante.waagrecht() { tr("Links / rechts") } else { tr("Oben / unten") };
         let quer = match dock.kante {
-            Kante::Unten => "Abstand nach oben",
-            Kante::Oben => "Abstand nach unten",
-            Kante::Links => "Abstand nach rechts",
-            Kante::Rechts => "Abstand nach links",
+            Kante::Unten => tr("Abstand nach oben"),
+            Kante::Oben => tr("Abstand nach unten"),
+            Kante::Links => tr("Abstand nach rechts"),
+            Kante::Rechts => tr("Abstand nach links"),
         };
-        b::gruppe(ui, "Position", |g| {
-            g.regler(entlang, "Wo das Dock entlang der Kante sitzt", &mut dock.position, 0.0..=1.0, |v| {
+        b::gruppe(ui, tr("Position"), |g| {
+            g.regler(entlang, tr("Wo das Dock entlang der Kante sitzt"), &mut dock.position, 0.0..=1.0, |v| {
                 if (v - 0.5).abs() < 0.005 {
-                    "Mitte".into()
+                    tr("Mitte").into()
                 } else {
                     format!("{:.0} %", v * 100.0)
                 }
             });
             g.regler(
                 quer,
-                "Wie weit das Dock vom Bildschirmrand weg ist",
+                tr("Wie weit das Dock vom Bildschirmrand weg ist"),
                 &mut dock.einstellungen.abstand_unten,
                 0..=max_abstand,
                 |v| format!("{v:.0} px"),
             );
-            g.zeile("Ausrichten", "Schnell in die Mitte oder zurück an den Rand", 230.0, |ui| {
-                if b::knopf(ui, "An den Rand", Art::Normal).clicked() {
+            g.zeile(tr("Ausrichten"), tr("Schnell in die Mitte oder zurück an den Rand"), 230.0, |ui| {
+                if b::knopf(ui, tr("An den Rand"), Art::Normal).clicked() {
                     dock.einstellungen.abstand_unten = Einstellungen::default().abstand_unten;
                 }
-                if b::knopf(ui, "Zentrieren", Art::Normal).clicked() {
+                if b::knopf(ui, tr("Zentrieren"), Art::Normal).clicked() {
                     dock.position = 0.5;
                 }
             });
-            g.schalter("Fixiert", "Aus = Dock mit der Maus am Hintergrund verschieben", &mut dock.fixiert);
+            g.schalter(tr("Fixiert"), tr("Aus = Dock mit der Maus am Hintergrund verschieben"), &mut dock.fixiert);
         });
     }
 
@@ -265,40 +267,52 @@ impl EinstellungsApp {
         let config = &mut self.config;
         let eigene = &mut config.allgemein.looks;
         let e = &mut config.docks[i].einstellungen;
-        b::gruppe(ui, "Stil", |g| {
+        b::gruppe(ui, tr("Stil"), |g| {
             g.frei(|ui| look_kacheln(ui, e, eigene));
         });
-        b::gruppe(ui, "Größe", |g| {
-            g.regler("Icon-Größe", "Bei 100 % Windows-Skalierung", &mut e.icon_groesse, 24..=128, |v| {
+        b::gruppe(ui, tr("Größe"), |g| {
+            g.regler(tr("Icon-Größe"), tr("Bei 100 % Windows-Skalierung"), &mut e.icon_groesse, 24..=128, |v| {
                 format!("{v:.0} px")
             });
-            g.regler("Abstand", "Platz zwischen zwei Icons", &mut e.icon_abstand, 0..=40, |v| format!("{v:.0} px"));
+            g.regler(tr("Abstand"), tr("Platz zwischen zwei Icons"), &mut e.icon_abstand, 0..=40, |v| {
+                format!("{v:.0} px")
+            });
             g.frei(|ui| {
-                b::hinweis(ui, &format!("Belegt: {anzahl} von höchstens {max} Icons auf diesem Bildschirm"), t::TEXT_2);
+                b::hinweis(
+                    ui,
+                    &trf(
+                        "Belegt: {anzahl} von höchstens {max} Icons auf diesem Bildschirm",
+                        &[("anzahl", &anzahl), ("max", &max)],
+                    ),
+                    t::TEXT_2,
+                );
                 if verkleinert {
                     b::hinweis(
                         ui,
-                        &format!("Damit alle Platz haben, werden die Icons gerade auf {echt:.0} px verkleinert."),
+                        &trf(
+                            "Damit alle Platz haben, werden die Icons gerade auf {groesse} px verkleinert.",
+                            &[("groesse", &format!("{echt:.0}"))],
+                        ),
                         t::GELB,
                     );
                 }
             });
         });
-        b::gruppe(ui, "Form", |g| {
-            g.regler("Ecken-Radius", "Wie rund das Dock ist", &mut e.ecken_radius, 0.0..=60.0, |v| {
+        b::gruppe(ui, tr("Form"), |g| {
+            g.regler(tr("Ecken-Radius"), tr("Wie rund das Dock ist"), &mut e.ecken_radius, 0.0..=60.0, |v| {
                 format!("{v:.0} px")
             });
-            g.regler("Innenabstand", "Platz zwischen Icons und Rand", &mut e.innenabstand, 0..=40, |v| {
+            g.regler(tr("Innenabstand"), tr("Platz zwischen Icons und Rand"), &mut e.innenabstand, 0..=40, |v| {
                 format!("{v:.0} px")
             });
             g.regler(
-                "Rand",
-                "Dicke der Linie ums Dock — ganz links = kein Rand",
+                tr("Rand"),
+                tr("Dicke der Linie ums Dock — ganz links = kein Rand"),
                 &mut e.rand_breite,
                 0.0..=6.0,
                 |v| {
                     if v < 0.05 {
-                        "Aus".into()
+                        tr("Aus").into()
                     } else {
                         format!("{:.1} px", v).replace(".0 px", " px")
                     }
@@ -308,22 +322,22 @@ impl EinstellungsApp {
         b::aufklappbar(
             ui,
             egui::Id::unique(("farben", id)),
-            "Eigene Farben",
-            "Hintergrund, Rand & Trennlinien, Hover-Kachel",
+            tr("Eigene Farben"),
+            tr("Hintergrund, Rand & Trennlinien, Hover-Kachel"),
             |g| {
-                g.farbe("Hintergrund", "Farbe + Durchsichtigkeit", &mut e.hintergrund);
+                g.farbe(tr("Hintergrund"), tr("Farbe + Durchsichtigkeit"), &mut e.hintergrund);
                 // Gilt auch bei "Kein Rand" — die Trennlinien haben dieselbe Farbe
-                g.farbe("Rand & Trennlinien", "Linie ums Dock und die Trennlinien zwischen Icons", &mut e.rand);
-                g.farbe("Hover-Kachel", "Hinter dem Icon unter der Maus", &mut e.hover_farbe);
+                g.farbe(tr("Rand & Trennlinien"), tr("Linie ums Dock und die Trennlinien zwischen Icons"), &mut e.rand);
+                g.farbe(tr("Hover-Kachel"), tr("Hinter dem Icon unter der Maus"), &mut e.hover_farbe);
             },
         );
         b::gruppe(ui, "", |g| {
             g.zeile(
-                "Aussehen zurücksetzen",
-                "Größe, Form, Farben und Verhalten — die Position bleibt",
+                tr("Aussehen zurücksetzen"),
+                tr("Größe, Form, Farben und Verhalten — die Position bleibt"),
                 130.0,
                 |ui| {
-                    if b::knopf(ui, "Zurücksetzen", Art::Gefahr).clicked() {
+                    if b::knopf(ui, tr("Zurücksetzen"), Art::Gefahr).clicked() {
                         let abstand = e.abstand_unten;
                         *e = Einstellungen::default();
                         e.abstand_unten = abstand;
@@ -338,25 +352,29 @@ impl EinstellungsApp {
     fn reiter_verhalten(&mut self, ui: &mut egui::Ui) {
         let dock = self.dock();
         let id = dock.id;
-        b::gruppe(ui, "Maus", |g| {
+        b::gruppe(ui, tr("Maus"), |g| {
             let e = &mut dock.einstellungen;
-            g.regler("Zoom", "Probier's oben in der Vorschau aus", &mut e.hover_zoom, 1.0..=1.8, |v| {
+            g.regler("Zoom", tr("Probier's oben in der Vorschau aus"), &mut e.hover_zoom, 1.0..=1.8, |v| {
                 format!("{:.0} %", v * 100.0)
             });
-            g.schalter("Welle", "Nachbar-Icons wachsen mit — wie beim Mac", &mut e.welle);
-            g.schalter("Namen anzeigen", "Kleines Schild mit dem App-Namen beim Drüberfahren", &mut e.namen_zeigen);
-        });
-        b::gruppe(ui, "Anzeige", |g| {
+            g.schalter(tr("Welle"), tr("Nachbar-Icons wachsen mit — wie beim Mac"), &mut e.welle);
             g.schalter(
-                "Laufende Apps markieren",
-                "Balken unter Apps, die gerade geöffnet sind",
+                tr("Namen anzeigen"),
+                tr("Kleines Schild mit dem App-Namen beim Drüberfahren"),
+                &mut e.namen_zeigen,
+            );
+        });
+        b::gruppe(ui, tr("Anzeige"), |g| {
+            g.schalter(
+                tr("Laufende Apps markieren"),
+                tr("Balken unter Apps, die gerade geöffnet sind"),
                 &mut dock.einstellungen.laeuft_punkt,
             );
             if let Some(neu) = g.auswahl(
-                "Ebene",
-                "Nur Desktop = liegt hinter allen Fenstern",
+                tr("Ebene"),
+                tr("Nur Desktop = liegt hinter allen Fenstern"),
                 egui::Id::unique(("ebene", id)),
-                &["Immer oben", "Nur Desktop"],
+                &[tr("Immer oben"), tr("Nur Desktop")],
                 dock.nur_desktop as usize,
                 &[],
                 "",
@@ -364,8 +382,8 @@ impl EinstellungsApp {
                 dock.nur_desktop = neu == 1;
             }
             g.schalter(
-                "Automatisch ausblenden",
-                "Fährt in den Rand, wenn die Maus weg ist — Maus an den Rand holt es zurück",
+                tr("Automatisch ausblenden"),
+                tr("Fährt in den Rand, wenn die Maus weg ist — Maus an den Rand holt es zurück"),
                 &mut dock.auto_ausblenden,
             );
         });
@@ -392,7 +410,7 @@ enum Kachel {
 fn look_kacheln(ui: &mut egui::Ui, e: &mut Einstellungen, eigene: &mut Vec<EigenerLook>) {
     let farben = |k: Kachel, eigene: &[EigenerLook]| -> Option<LookFarben> {
         match k {
-            Kachel::Fertig(i) => LOOKS.get(i).map(|(n, hg, r, h)| (n.to_string(), *hg, *r, *h)),
+            Kachel::Fertig(i) => LOOKS.get(i).map(|(n, hg, r, h)| (tr(n).to_string(), *hg, *r, *h)),
             Kachel::Eigen(i) => eigene.get(i).map(|l| (l.name.clone(), l.hintergrund, l.rand, l.hover_farbe)),
             Kachel::Neu => None,
         }
@@ -450,14 +468,14 @@ fn look_kacheln(ui: &mut egui::Ui, e: &mut Einstellungen, eigene: &mut Vec<Eigen
             p.text(
                 Pos2::new(rect.center().x, bild.bottom() + 14.0),
                 egui::Align2::CENTER_CENTER,
-                "Speichern",
+                tr("Speichern"),
                 t::normal(13.0),
                 t::deckkraft(t::mische(t::TEXT_2, t::TEXT, h), deck),
             );
             let tipp = if gesperrt {
-                "Diese Farben sind schon als Look gespeichert"
+                tr("Diese Farben sind schon als Look gespeichert")
             } else {
-                "Aktuelle Farben als eigenen Look speichern"
+                tr("Aktuelle Farben als eigenen Look speichern")
             };
             if a.on_hover_text(tipp).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !gesperrt {
                 neu_speichern = true;
@@ -517,7 +535,7 @@ fn look_kacheln(ui: &mut egui::Ui, e: &mut Einstellungen, eigene: &mut Vec<Eigen
                 umbenennen = Some((u, true));
             } else if feld.lost_focus() || !feld.has_focus() {
                 if eigene[*i].name.trim().is_empty() {
-                    eigene[*i].name = "Mein Look".into();
+                    eigene[*i].name = tr("Mein Look").into();
                 }
                 umbenennen = None;
             }
@@ -546,14 +564,14 @@ fn look_kacheln(ui: &mut egui::Ui, e: &mut Einstellungen, eigene: &mut Vec<Eigen
                 let d = 3.2;
                 p.line_segment([x_r.center() + Vec2::new(-d, -d), x_r.center() + Vec2::new(d, d)], Stroke::new(1.5, f));
                 p.line_segment([x_r.center() + Vec2::new(-d, d), x_r.center() + Vec2::new(d, -d)], Stroke::new(1.5, f));
-                if x_a.on_hover_text("Look löschen").clicked() {
+                if x_a.on_hover_text(tr("Look löschen")).clicked() {
                     loeschen = Some(*i);
                     x_getroffen = true;
                 }
             }
         }
 
-        let tipp = if matches!(kachel, Kachel::Eigen(_)) { "Doppelklick = umbenennen" } else { "" };
+        let tipp = if matches!(kachel, Kachel::Eigen(_)) { tr("Doppelklick = umbenennen") } else { "" };
         let a = if tipp.is_empty() { a } else { a.on_hover_text(tipp) };
         if let (Kachel::Eigen(i), true) = (kachel, a.double_clicked()) {
             umbenennen = Some((*i, false));
@@ -567,7 +585,7 @@ fn look_kacheln(ui: &mut egui::Ui, e: &mut Einstellungen, eigene: &mut Vec<Eigen
     if neu_speichern {
         // Freier Name: "Mein Look", "Mein Look 2", ...
         let name = (1..)
-            .map(|n| if n == 1 { "Mein Look".to_string() } else { format!("Mein Look {n}") })
+            .map(|n| if n == 1 { tr("Mein Look").to_string() } else { trf("Mein Look {nummer}", &[("nummer", &n)]) })
             .find(|n| !eigene.iter().any(|l| &l.name == n))
             .unwrap_or_default();
         eigene.push(EigenerLook { name, hintergrund: e.hintergrund, rand: e.rand, hover_farbe: e.hover_farbe });
@@ -591,10 +609,12 @@ fn ort_text(d: &crate::config::DockConfig, schirme: &[lage::Bildschirm]) -> Stri
     if schirme.len() > 1 {
         let schirm = lage::aufloesen(schirme, &d.bildschirm);
         let nummer = schirme.iter().position(|b| b.name == schirm.name).unwrap_or(0) + 1;
-        text.push_str(&format!(" · Bildschirm {nummer}"));
+        text.push_str(" · ");
+        text.push_str(&trf("Bildschirm {nummer}", &[("nummer", &nummer)]));
     }
     if !d.aktiv {
-        text.push_str(" · ausgeschaltet");
+        text.push_str(" · ");
+        text.push_str(tr("ausgeschaltet"));
     }
     text
 }

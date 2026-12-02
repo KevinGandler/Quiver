@@ -23,7 +23,8 @@ mod laufend; // Läuft eine App gerade? (Fenster, Steam)
 // Einstellungen & Daten
 mod config; // config.toml lesen/schreiben
 mod einstellungen; // Einstellungsfenster (Ordner einstellungen/: Theme, Bausteine, Seiten, Vorschau)
-mod logo; // das Quiver-Logo
+mod logo;
+mod sprache; // Übersetzungen (Texte im Code sind deutsch, sprachen/*.toml übersetzen sie) // das Quiver-Logo
 
 // Windows-Anbindung
 mod autostart; // Autostart an/aus

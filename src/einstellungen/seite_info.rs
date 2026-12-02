@@ -3,6 +3,7 @@
 use super::bausteine::{self as b, Art};
 use super::thema::{self as t, A1, A2, A5};
 use super::{system, EinstellungsApp, Installation};
+use crate::sprache::{tr, trf};
 use crate::update;
 use eframe::egui::{self, CornerRadius, Rect, Sense, Vec2};
 
@@ -11,7 +12,7 @@ const GITHUB: &str = "https://github.com/KevinGandler/quiver";
 
 impl EinstellungsApp {
     pub(super) fn seite_info(&mut self, ui: &mut egui::Ui) {
-        b::seiten_titel(ui, "Updates & Info", "Version, Updates und alles über Quiver");
+        b::seiten_titel(ui, tr("Updates & Info"), tr("Version, Updates und alles über Quiver"));
         ui.add_space(A5 - A1);
         b::rollbereich(ui, "info", |ui| self.info_inhalt(ui));
     }
@@ -24,13 +25,17 @@ impl EinstellungsApp {
 
         // Status: Logo, Version, Stand der Prüfung, Knöpfe
         let (text, farbe) = match (&stand, &installation) {
-            (_, Some(Installation::Laeuft(p))) => (format!("Update wird installiert … {:.0} %", p * 100.0), t::AKZENT),
-            (_, Some(Installation::Fehler(f))) => (format!("Update fehlgeschlagen: {f}"), t::ROT),
-            (None, _) => ("Noch nicht nach Updates gesucht".to_string(), t::TEXT_2),
-            (Some(update::Stand::Pruefe), _) => ("Suche nach Updates …".to_string(), t::TEXT_2),
-            (Some(update::Stand::Aktuell), _) => ("Du hast die neueste Version".to_string(), t::GRUEN),
-            (Some(update::Stand::Neu(v)), _) => (format!("Version {} ist verfügbar", v.version), t::AKZENT),
-            (Some(update::Stand::Fehler), _) => ("GitHub gerade nicht erreichbar".to_string(), t::ROT),
+            (_, Some(Installation::Laeuft(p))) => {
+                (trf("Update wird installiert … {prozent} %", &[("prozent", &format!("{:.0}", p * 100.0))]), t::AKZENT)
+            }
+            (_, Some(Installation::Fehler(f))) => (trf("Update fehlgeschlagen: {fehler}", &[("fehler", f)]), t::ROT),
+            (None, _) => (tr("Noch nicht nach Updates gesucht").to_string(), t::TEXT_2),
+            (Some(update::Stand::Pruefe), _) => (tr("Suche nach Updates …").to_string(), t::TEXT_2),
+            (Some(update::Stand::Aktuell), _) => (tr("Du hast die neueste Version").to_string(), t::GRUEN),
+            (Some(update::Stand::Neu(v)), _) => {
+                (trf("Version {version} ist verfügbar", &[("version", &v.version)]), t::AKZENT)
+            }
+            (Some(update::Stand::Fehler), _) => (tr("GitHub gerade nicht erreichbar").to_string(), t::ROT),
         };
         b::gruppe(ui, "", |g| {
             g.frei(|ui| {
@@ -56,14 +61,14 @@ impl EinstellungsApp {
                     |ui: &mut egui::Ui, pruefen: &mut bool, installieren: &mut Option<update::NeueVersion>| {
                         if let Some(update::Stand::Neu(v)) = &stand {
                             if !matches!(installation, Some(Installation::Laeuft(_)))
-                                && b::knopf(ui, "Jetzt installieren", Art::Primaer).clicked()
+                                && b::knopf(ui, tr("Jetzt installieren"), Art::Primaer).clicked()
                             {
                                 *installieren = Some(v.clone());
                             }
                         }
                         let laeuft = matches!(stand, Some(update::Stand::Pruefe));
                         ui.add_enabled_ui(!laeuft, |ui| {
-                            if b::knopf(ui, "Jetzt prüfen", Art::Normal).clicked() {
+                            if b::knopf(ui, tr("Jetzt prüfen"), Art::Normal).clicked() {
                                 *pruefen = true;
                             }
                         });
@@ -97,15 +102,15 @@ impl EinstellungsApp {
             self.update_installieren(ui.ctx(), neu);
         }
 
-        b::gruppe(ui, "Updates", |g| {
+        b::gruppe(ui, tr("Updates"), |g| {
             g.schalter(
-                "Automatisch nach Updates suchen",
-                "Bei jedem Start von Quiver — ein Update erscheint dann oben rechts",
+                tr("Automatisch nach Updates suchen"),
+                tr("Bei jedem Start von Quiver — ein Update erscheint dann oben rechts"),
                 &mut self.config.allgemein.update_pruefen,
             );
         });
 
-        b::gruppe(ui, "Über Quiver", |g| {
+        b::gruppe(ui, tr("Über Quiver"), |g| {
             g.frei(|ui| {
                 b::hinweis(
                     ui,
@@ -114,8 +119,8 @@ impl EinstellungsApp {
                     t::TEXT_2,
                 );
             });
-            g.zeile("Quellcode & Downloads", "github.com/KevinGandler/quiver", 150.0, |ui| {
-                if b::knopf(ui, "Auf GitHub öffnen", Art::Normal).clicked() {
+            g.zeile(tr("Quellcode & Downloads"), "github.com/KevinGandler/quiver", 150.0, |ui| {
+                if b::knopf(ui, tr("Auf GitHub öffnen"), Art::Normal).clicked() {
                     system::webseite_oeffnen(GITHUB);
                 }
             });

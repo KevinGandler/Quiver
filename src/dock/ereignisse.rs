@@ -60,7 +60,10 @@ pub(super) unsafe extern "system" fn steuer_ereignis(fenster: HWND, nachricht: u
             // Keine aufdringliche Benachrichtigung — nur ein Hinweis im Tray-Text und -Menü.
             // Groß angezeigt wird das Update oben rechts im Einstellungsfenster.
             if let Some(neu) = crate::update::gefunden() {
-                tray::text_setzen(fenster, &format!("Quiver – Update {} verfügbar", neu.version));
+                tray::text_setzen(
+                    fenster,
+                    &crate::sprache::trf("Quiver – Update {version} verfügbar", &[("version", &neu.version)]),
+                );
             }
             0
         }

@@ -63,7 +63,9 @@ pub(super) unsafe fn windows_ziehen(fenster: HWND, index: usize, eintrag: AppEin
     let steuer = STEUER.with(|s| s.get());
     SetTimer(steuer, TIMER_ZIEH_BILD, 15, None);
 
-    let ergebnis = ablage::ziehen_starten(fenster, pfad, bild.as_ref());
+    // Original gelöscht? Dann die Sicherheitskopie übergeben (landet mit dem alten Namen auf dem Desktop)
+    let uebergeben = zum_ziehen(pfad);
+    let ergebnis = ablage::ziehen_starten(fenster, &uebergeben, bild.as_ref());
 
     KillTimer(steuer, TIMER_ZIEH_BILD);
     let zurueck = WINDOWS_ZIEHEN.with(|w| w.borrow_mut().take()).is_some_and(|w| w.zurueck);
@@ -88,7 +90,8 @@ pub(super) unsafe fn windows_ziehen(fenster: HWND, index: usize, eintrag: AppEin
                 let rect = Rechteck { x: zieh.u.wert - g / 2.0, y: dock.bg.y + dock.innen_px() + g * 0.12, b: g, h: g };
                 dock.verpuffen.push(Verpuffen { icon: app.normal, rect, rest: Feder::neu(1.0) });
             }
-            // Esc gedrückt oder zurück ins Dock → Icon gleitet wieder an seinen Platz
+            // Esc gedrückt, zurück ins Dock oder Ziehen ging gar nicht los → Icon gleitet wieder
+            // an seinen Platz (nie einfach löschen, wenn nichts passiert ist)
             _ => {}
         }
         speichern(z);
@@ -328,8 +331,23 @@ pub(super) unsafe fn maus_losgelassen(fenster: HWND, l: LPARAM) {
         NachLoslassen::Speichern
     });
 
+    // Ließ sich nicht starten (z. B. Datei gelöscht)? Dann nicht hüpfen, sondern das Dock
+    // kurz wackeln lassen — so merkt man, dass etwas nicht stimmt.
+    let fehlgeschlagen = |pfad: &str| {
+        mit_dock(fenster, |d| {
+            if let Some(app) = d.apps.iter_mut().find(|a| a.eintrag.pfad == pfad) {
+                app.huepfen = None;
+            }
+            d.wackeln = Some(Instant::now());
+            d.wecken();
+        });
+    };
     match aktion {
-        Some(NachLoslassen::Starten(pfad)) => starte_app(&pfad),
+        Some(NachLoslassen::Starten(pfad)) => {
+            if !starte_app(&pfad) {
+                fehlgeschlagen(&pfad);
+            }
+        }
         Some(NachLoslassen::Umschalten(ziel, pfad)) => {
             // Kein Fenster gefunden (z. B. nur im Infobereich)? Dann ganz normal starten.
             if !laufend::umschalten(&ziel) {
@@ -339,13 +357,15 @@ pub(super) unsafe fn maus_losgelassen(fenster: HWND, l: LPARAM) {
                     }
                     d.wecken();
                 });
-                starte_app(&pfad);
+                if !starte_app(&pfad) {
+                    fehlgeschlagen(&pfad);
+                }
             }
         }
         Some(NachLoslassen::Stapel(ordner, anker, kante)) => {
             let stil = stil_fuer(Some(fenster));
             if let Some(gewaehlt) = crate::stapel::zeigen(&stil, anker, kante, &ordner) {
-                starte_app(&gewaehlt.to_string_lossy());
+                let _ = starte_app(&gewaehlt.to_string_lossy());
             }
             // Maus ist jetzt woanders → Dock aufwecken (Zoom zurück, ggf. ausblenden)
             mit_dock(fenster, |d| {

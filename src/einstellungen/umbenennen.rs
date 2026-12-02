@@ -4,6 +4,7 @@ use super::bausteine::{self as b, Weich};
 use super::thema::{self as t, A2, A3, A5};
 use super::{system, TITEL_UMBENENNEN};
 use crate::config;
+use crate::sprache::tr;
 use eframe::egui::{self, CornerRadius, Sense, Stroke, StrokeKind, Vec2};
 
 /// Öffnet ein kleines Fenster zum Umbenennen einer App im Dock.
@@ -92,7 +93,7 @@ impl eframe::App for UmbenennenApp {
         let mut abbrechen = ui.input(|i| i.key_pressed(egui::Key::Escape));
 
         ui.scope_builder(egui::UiBuilder::new().max_rect(inhalt), |ui| {
-            b::seiten_titel(ui, "Umbenennen", "So heißt die App im Namensschild.");
+            b::seiten_titel(ui, tr("Umbenennen"), tr("So heißt die App im Namensschild."));
             ui.add_space(A3 + 2.0);
             let feld = b::textfeld(ui, &mut self.name, 40, ui.available_width());
             if !self.fokus {
@@ -106,11 +107,11 @@ impl eframe::App for UmbenennenApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let leer = self.name.trim().is_empty();
                 ui.add_enabled_ui(!leer, |ui| {
-                    if b::knopf(ui, "Speichern", b::Art::Primaer).clicked() {
+                    if b::knopf(ui, tr("Speichern"), b::Art::Primaer).clicked() {
                         speichern = true;
                     }
                 });
-                if b::knopf(ui, "Abbrechen", b::Art::Normal).clicked() {
+                if b::knopf(ui, tr("Abbrechen"), b::Art::Normal).clicked() {
                     abbrechen = true;
                 }
             });

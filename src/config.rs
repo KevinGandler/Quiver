@@ -15,6 +15,7 @@
 //   name = "Explorer"
 //   pfad = 'C:\Windows\explorer.exe'
 
+use crate::sprache::tr;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -37,13 +38,13 @@ pub const PAPIERKORB: &str = "shell:RecycleBinFolder";
 
 impl AppEintrag {
     pub fn trenner() -> Self {
-        AppEintrag { name: "Trennlinie".into(), pfad: TRENNER.into(), icon: None }
+        AppEintrag { name: tr("Trennlinie").into(), pfad: TRENNER.into(), icon: None }
     }
     pub fn ist_trenner(&self) -> bool {
         self.pfad == TRENNER
     }
     pub fn papierkorb() -> Self {
-        AppEintrag { name: "Papierkorb".into(), pfad: PAPIERKORB.into(), icon: None }
+        AppEintrag { name: tr("Papierkorb").into(), pfad: PAPIERKORB.into(), icon: None }
     }
     pub fn ist_papierkorb(&self) -> bool {
         self.pfad.eq_ignore_ascii_case(PAPIERKORB)
@@ -71,10 +72,10 @@ impl Kante {
 
     pub fn name(self) -> &'static str {
         match self {
-            Kante::Unten => "Unten",
-            Kante::Oben => "Oben",
-            Kante::Links => "Links",
-            Kante::Rechts => "Rechts",
+            Kante::Unten => tr("Unten"),
+            Kante::Oben => tr("Oben"),
+            Kante::Links => tr("Links"),
+            Kante::Rechts => tr("Rechts"),
         }
     }
 }
@@ -177,6 +178,9 @@ pub struct Allgemein {
     /// Steht nur in der Datei, wenn etwas vom Standard abweicht.
     #[serde(skip_serializing_if = "crate::effekte::Animationen::ist_standard")]
     pub animationen: crate::effekte::Animationen,
+    /// Sprache ("en", "fr" …). Leer = wie Windows.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub sprache: String,
 }
 
 impl Default for Allgemein {
@@ -188,6 +192,7 @@ impl Default for Allgemein {
             fenster_wechseln: true,
             looks: Vec::new(),
             animationen: crate::effekte::Animationen::default(),
+            sprache: String::new(),
         }
     }
 }
@@ -310,6 +315,8 @@ pub fn lade() -> Config {
 
     let mut geaendert = false;
     let mut config = Config { allgemein: roh.allgemein, docks: roh.docks };
+    // Sprache gleich hier einstellen — alles, was danach Texte braucht, ist dann schon übersetzt
+    crate::sprache::setzen(&config.allgemein.sprache);
 
     // Altes Format → in ein Dock umwandeln
     if config.docks.is_empty() {
@@ -321,7 +328,7 @@ pub fn lade() -> Config {
         let apps = if roh.apps.is_empty() { standard().docks.remove(0).apps } else { roh.apps };
         config.docks.push(DockConfig {
             id: 1,
-            name: "Hauptdock".into(),
+            name: tr("Hauptdock").into(),
             kante: Kante::Unten,
             aktiv: true,
             position: 0.5,
@@ -412,7 +419,7 @@ fn standard() -> Config {
         allgemein: Allgemein::default(),
         docks: vec![DockConfig {
             id: 1,
-            name: "Hauptdock".into(),
+            name: tr("Hauptdock").into(),
             kante: Kante::Unten,
             aktiv: true,
             position: 0.5,
@@ -423,8 +430,8 @@ fn standard() -> Config {
             einstellungen: Einstellungen::default(),
             apps: vec![
                 app("Explorer", r"C:\Windows\explorer.exe"),
-                app("Editor", r"C:\Windows\System32\notepad.exe"),
-                app("Rechner", RECHNER),
+                app(tr("Editor"), r"C:\Windows\System32\notepad.exe"),
+                app(tr("Rechner"), RECHNER),
                 app("Task-Manager", r"C:\Windows\System32\Taskmgr.exe"),
             ],
         }],

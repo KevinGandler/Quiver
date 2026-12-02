@@ -14,6 +14,7 @@ use super::vorschau::Vorfuehrung;
 use super::EinstellungsApp;
 use crate::dock::Stil;
 use crate::effekte::{self, Animationen, Effekt, Gruppe};
+use crate::sprache::{tr, trf};
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
 /// Die einstellbaren Animationen in der Reihenfolge auf der Seite
@@ -39,7 +40,11 @@ fn egui_farbe(f: crate::render::Farbe) -> Color32 {
 
 impl EinstellungsApp {
     pub(super) fn seite_animationen(&mut self, ui: &mut egui::Ui) {
-        b::seiten_titel(ui, "Animationen", "Gilt für alle Docks — die Farben kommen vom Look des jeweiligen Docks");
+        b::seiten_titel(
+            ui,
+            tr("Animationen"),
+            tr("Gilt für alle Docks — die Farben kommen vom Look des jeweiligen Docks"),
+        );
         ui.add_space(A2);
 
         // Vorschau des gewählten Docks (dieselbe wie auf der Dock-Seite)
@@ -47,10 +52,10 @@ impl EinstellungsApp {
         let hoehe = (ui.available_height() * 0.3).clamp(132.0, 220.0);
         self.vorschau.zeigen(ui, &self.config, i, hoehe);
         let name = &self.config.docks[i].name;
-        let name = if name.trim().is_empty() { "Dock" } else { name.as_str() };
+        let name = if name.trim().is_empty() { tr("Dock") } else { name.as_str() };
         b::hinweis(
             ui,
-            &format!("Vorschau von \u{201E}{name}\u{201C} — drüberfahren, Icon anklicken oder eine Variante wählen"),
+            &trf("Vorschau von „{name}“ — drüberfahren, Icon anklicken oder eine Variante wählen", &[("name", &name)]),
             t::TEXT_3,
         );
         ui.add_space(A3);
@@ -67,9 +72,9 @@ impl EinstellungsApp {
         let an = &mut self.config.allgemein.animationen;
 
         // ── Formen ──────────────────────────────────────────
-        b::gruppe(ui, "Formen", |g| {
+        b::gruppe(ui, tr("Formen"), |g| {
             g.frei(|ui| {
-                ui.label(egui::RichText::new("Trennlinie").size(t::S_ZEILE).color(t::TEXT));
+                ui.label(egui::RichText::new(tr("Trennlinie")).size(t::S_ZEILE).color(t::TEXT));
                 if let Some(neu) = form_kacheln(ui, "trennlinie", &effekte::TRENNLINIEN, an.trennlinie, |p, r, form| {
                     trenner_bild(p, r, form, &e)
                 }) {
@@ -77,7 +82,7 @@ impl EinstellungsApp {
                 }
             });
             g.frei(|ui| {
-                ui.label(egui::RichText::new("Anzeige für laufende Apps").size(t::S_ZEILE).color(t::TEXT));
+                ui.label(egui::RichText::new(tr("Anzeige für laufende Apps")).size(t::S_ZEILE).color(t::TEXT));
                 if let Some(neu) = form_kacheln(ui, "punkt", &effekte::PUNKTE, an.punkt, |p, r, form| {
                     punkt_bild(p, r, form, &e, &stil)
                 }) {
@@ -88,37 +93,38 @@ impl EinstellungsApp {
         });
 
         // ── Die 10 Animationen ──────────────────────────────
-        ui.add(egui::Label::new(egui::RichText::new("Bewegung").font(t::fett(t::S_ABSCHNITT)).color(t::TEXT_2)));
+        ui.add(egui::Label::new(egui::RichText::new(tr("Bewegung")).font(t::fett(t::S_ABSCHNITT)).color(t::TEXT_2)));
         ui.add_space(A1);
         for (gruppe, effekt, vorfuehrung) in gruppen(an) {
-            let aktuell = gruppe.namen[effekt.stil() as usize];
+            let aktuell = tr(gruppe.namen[effekt.stil() as usize]);
             let hinweis = if effekt.tempo != 1.0 || effekt.staerke != 1.0 {
-                format!("{aktuell} · angepasst")
+                trf("{aktuell} · angepasst", &[("aktuell", &aktuell)])
             } else {
                 aktuell.to_string()
             };
             let id = egui::Id::unique(("anim", gruppe.titel));
-            b::aufklappbar_mit_abstand(ui, id, gruppe.titel, &hinweis, A2, |g| {
+            b::aufklappbar_mit_abstand(ui, id, tr(gruppe.titel), &hinweis, A2, |g| {
                 g.frei(|ui| {
-                    b::hinweis(ui, gruppe.hinweis, t::TEXT_2);
+                    b::hinweis(ui, tr(gruppe.hinweis), t::TEXT_2);
                     if let Some(neu) = varianten(ui, gruppe.titel, &gruppe.namen, effekt.stil()) {
                         effekt.stil = neu;
                         vorfuehren = Some(vorfuehrung);
                     }
                 });
-                g.regler("Tempo", "Langsamer ← → schneller", &mut effekt.tempo, 0.5..=2.0, |v| {
+                g.regler(tr("Tempo"), tr("Langsamer ← → schneller"), &mut effekt.tempo, 0.5..=2.0, |v| {
                     format!("{:.0} %", v * 100.0)
                 });
                 if let Some(was) = gruppe.staerke {
-                    g.regler("Stärke", was, &mut effekt.staerke, 0.5..=1.5, |v| format!("{:.0} %", v * 100.0));
+                    g.regler(tr("Stärke"), tr(was), &mut effekt.staerke, 0.5..=1.5, |v| format!("{:.0} %", v * 100.0));
                 }
                 g.zeile("", "", 280.0, |ui| {
-                    if b::knopf(ui, "Vorführen", Art::Normal).clicked() {
+                    if b::knopf(ui, tr("Vorführen"), Art::Normal).clicked() {
                         vorfuehren = Some(vorfuehrung);
                     }
                     let standard = *effekt == Effekt::default();
                     ui.add_enabled_ui(!standard, |ui| {
-                        if b::knopf(ui, "Standard", Art::Normal).on_hover_text("So wie es immer war").clicked() {
+                        if b::knopf(ui, tr("Standard"), Art::Normal).on_hover_text(tr("So wie es immer war")).clicked()
+                        {
                             *effekt = Effekt::default();
                             vorfuehren = Some(vorfuehrung);
                         }
@@ -132,9 +138,9 @@ impl EinstellungsApp {
         let an = &mut self.config.allgemein.animationen;
         let alles_standard = an.ist_standard();
         b::gruppe(ui, "", |g| {
-            g.zeile("Alles zurücksetzen", "Alle Animationen und Formen wieder wie am Anfang", 130.0, |ui| {
+            g.zeile(tr("Alles zurücksetzen"), tr("Alle Animationen und Formen wieder wie am Anfang"), 130.0, |ui| {
                 ui.add_enabled_ui(!alles_standard, |ui| {
-                    if b::knopf(ui, "Zurücksetzen", Art::Gefahr).clicked() {
+                    if b::knopf(ui, tr("Zurücksetzen"), Art::Gefahr).clicked() {
                         *an = Animationen::default();
                     }
                 });
@@ -150,12 +156,14 @@ impl EinstellungsApp {
 }
 
 /// Die 6 Varianten als Chips (brechen bei schmalem Fenster um). Gibt die neu gewählte zurück.
-fn varianten(ui: &mut egui::Ui, id: &str, namen: &[&str; 6], aktuell: u8) -> Option<u8> {
+fn varianten(ui: &mut egui::Ui, id: &str, namen: &[&'static str; 6], aktuell: u8) -> Option<u8> {
     let schrift = t::normal(13.0);
     let breite = ui.available_width();
     let groessen: Vec<Vec2> = namen
         .iter()
-        .map(|n| Vec2::new(ui.painter().layout_no_wrap(n.to_string(), schrift.clone(), t::TEXT).size().x + 26.0, 30.0))
+        .map(|n| {
+            Vec2::new(ui.painter().layout_no_wrap(tr(n).to_string(), schrift.clone(), t::TEXT).size().x + 26.0, 30.0)
+        })
         .collect();
     // Zeilen bilden
     let mut plaetze = Vec::new();
@@ -182,7 +190,7 @@ fn varianten(ui: &mut egui::Ui, id: &str, namen: &[&str; 6], aktuell: u8) -> Opt
         let rand = if an { t::AKZENT } else { t::mische(t::LINIE, t::TEXT_3, h) };
         p.rect_stroke(r, CornerRadius::same(t::R_MITTEL), Stroke::new(1.0, rand), StrokeKind::Inside);
         let farbe = if an { t::TEXT } else { t::mische(t::TEXT_2, t::TEXT, h) };
-        p.text(r.center(), egui::Align2::CENTER_CENTER, *name, schrift.clone(), farbe);
+        p.text(r.center(), egui::Align2::CENTER_CENTER, tr(name), schrift.clone(), farbe);
         if a.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             gewaehlt = Some(k as u8);
         }
@@ -194,7 +202,7 @@ fn varianten(ui: &mut egui::Ui, id: &str, namen: &[&str; 6], aktuell: u8) -> Opt
 fn form_kacheln(
     ui: &mut egui::Ui,
     id: &str,
-    namen: &[&str; 6],
+    namen: &[&'static str; 6],
     aktuell: u8,
     bild: impl Fn(&egui::Painter, Rect, u8),
 ) -> Option<u8> {
@@ -235,7 +243,7 @@ fn form_kacheln(
         p.text(
             Pos2::new(r.center().x, feld.bottom() + 13.0),
             egui::Align2::CENTER_CENTER,
-            *name,
+            tr(name),
             t::normal(12.5),
             farbe,
         );
