@@ -487,7 +487,8 @@ fn look_kacheln(ui: &mut egui::Ui, e: &mut Einstellungen, eigene: &mut Vec<Eigen
         // Mini-Tapete mit Mini-Dock (helle Looks auf hellerer Tapete)
         let helligkeit = (hg[0] as f32 * 0.3 + hg[1] as f32 * 0.59 + hg[2] as f32 * 0.11) * (hg[3] as f32 / 255.0)
             + 30.0 * (1.0 - hg[3] as f32 / 255.0);
-        let tapete = if helligkeit > 140.0 { Color32::from_rgb(120, 140, 190) } else { Color32::from_rgb(50, 62, 112) };
+        // Gleiches Schiefergrau wie die große Vorschau (helle Looks auf hellem Grund)
+        let tapete = if helligkeit > 140.0 { Color32::from_rgb(150, 158, 176) } else { Color32::from_rgb(46, 52, 68) };
         p.rect_filled(bild, CornerRadius::same(t::R_MITTEL), t::mische(tapete, Color32::WHITE, 0.04 * h));
         let mini = Rect::from_center_size(
             bild.center() + Vec2::new(0.0, 7.0),

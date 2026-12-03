@@ -77,6 +77,10 @@ pub(super) fn zum_ziehen(pfad: &str) -> String {
 /// Kopien löschen, zu denen es in keinem Dock mehr einen Eintrag gibt (App entfernt).
 /// `pfade`: alle Einträge aller Docks.
 pub(super) fn kopien_aufraeumen<'a>(pfade: impl Iterator<Item = &'a str>) {
+    // Läuft Quiver gerade mit Ersatz-Docks, gehören die Kopien zu den echten — nicht anfassen
+    if config::nur_lesen() {
+        return;
+    }
     let behalten: Vec<PathBuf> = pfade.filter_map(kopie_von).collect();
     let ordner = config::config_pfad().with_file_name("Verknuepfungen");
     let Ok(dateien) = std::fs::read_dir(&ordner) else { return };
@@ -219,6 +223,7 @@ mod tests {
     fn kopien_eindeutig() {
         // Eigener %APPDATA% nur für diesen Test (alles in EINEM Test, weil Umgebungsvariablen
         // für alle Tests gleichzeitig gelten)
+        let _sperre = crate::config::APPDATA_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("quiver_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();

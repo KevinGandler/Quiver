@@ -35,7 +35,7 @@ impl EinstellungsApp {
             (Some(update::Stand::Neu(v)), _) => {
                 (trf("Version {version} ist verfügbar", &[("version", &v.version)]), t::AKZENT)
             }
-            (Some(update::Stand::Fehler), _) => (tr("GitHub gerade nicht erreichbar").to_string(), t::ROT),
+            (Some(update::Stand::Fehler), _) => (tr("GitHub gerade nicht erreichbar").to_string(), t::TEXT_2),
         };
         b::gruppe(ui, "", |g| {
             g.frei(|ui| {

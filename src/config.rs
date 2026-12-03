@@ -18,7 +18,9 @@
 use crate::sprache::tr;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Eine App im Dock: Anzeigename + Pfad zur EXE (oder Verknüpfung, Ordner ...)
 /// Eine Trennlinie ist ein Eintrag mit dem Pfad "---".
@@ -291,25 +293,71 @@ pub fn lade_vorhanden() -> Option<Config> {
     Some(lade())
 }
 
-/// Config laden. Gibt's noch keine, wird eine mit Beispiel-Apps angelegt.
-pub fn lade() -> Config {
-    let text = match fs::read_to_string(config_pfad()) {
-        Ok(text) => text,
-        Err(_) => {
-            let config = standard();
-            speichere(&config);
-            return config;
-        }
-    };
+/// Ließ sich die Config nicht lesen (und auch keine Sicherung), läuft Quiver mit den
+/// Beispiel-Docks, speichert aber NICHTS — sonst wären deine echten Docks überschrieben.
+static NUR_LESEN: AtomicBool = AtomicBool::new(false);
 
-    let roh: Rohdaten = match toml::from_str(&text) {
-        Ok(roh) => roh,
-        Err(fehler) => {
-            // Kaputte Datei NICHT einfach überschreiben lassen: erst eine Kopie daneben legen
-            // (config.kaputt.toml), damit deine Docks gerettet werden können
-            eprintln!("Config fehlerhaft, nehme Standard: {fehler}");
-            let _ = fs::copy(config_pfad(), config_pfad().with_file_name("config.kaputt.toml"));
-            return standard();
+pub fn nur_lesen() -> bool {
+    NUR_LESEN.load(Ordering::Relaxed)
+}
+
+/// Die letzte Config, die sich lesen ließ
+fn sicherung_pfad() -> PathBuf {
+    config_pfad().with_file_name("config.bak.toml")
+}
+
+/// Datei lesen. Ist sie gerade gesperrt (Virenscanner oder Indexer beim Hochfahren), bis zu
+/// 3 Sekunden lang nochmal versuchen. Fehlt sie ganz, sofort aufgeben.
+fn lesen_mit_geduld(pfad: &Path) -> std::io::Result<String> {
+    let mut versuche = 0;
+    loop {
+        match fs::read_to_string(pfad) {
+            Err(e) if e.kind() != ErrorKind::NotFound && versuche < 10 => {
+                versuche += 1;
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+            ergebnis => return ergebnis,
+        }
+    }
+}
+
+fn lesbar(pfad: &Path) -> Option<(String, Rohdaten)> {
+    let text = lesen_mit_geduld(pfad).ok()?;
+    let roh = toml::from_str(&text).ok()?;
+    Some((text, roh))
+}
+
+/// Config laden. Gibt's noch keine, wird eine mit Beispiel-Apps angelegt.
+/// Ist sie kaputt oder gesperrt, kommt die letzte gute Fassung (config.bak.toml).
+pub fn lade() -> Config {
+    let pfad = config_pfad();
+    let (text, roh) = match lesbar(&pfad) {
+        Some(gelesen) => {
+            let _ = fs::copy(&pfad, sicherung_pfad());
+            gelesen
+        }
+        None => {
+            let fehlt = matches!(fs::metadata(&pfad), Err(e) if e.kind() == ErrorKind::NotFound);
+            if !fehlt {
+                // Kaputte Datei aufheben, damit deine Docks gerettet werden können
+                let _ = fs::copy(&pfad, pfad.with_file_name("config.kaputt.toml"));
+            }
+            match lesbar(&sicherung_pfad()) {
+                Some(gelesen) => {
+                    eprintln!("Config nicht lesbar, nehme die Sicherung");
+                    gelesen
+                }
+                None if fehlt => {
+                    let config = standard();
+                    speichere(&config);
+                    return config;
+                }
+                None => {
+                    eprintln!("Config nicht lesbar und keine Sicherung: nehme Standard, speichere nichts");
+                    NUR_LESEN.store(true, Ordering::Relaxed);
+                    return standard();
+                }
+            }
         }
     };
 
@@ -388,6 +436,10 @@ pub fn als_text(config: &Config) -> Option<String> {
 
 /// Config als Datei speichern
 pub fn speichere(config: &Config) {
+    if nur_lesen() {
+        eprintln!("Config wird nicht gespeichert (Original war nicht lesbar)");
+        return;
+    }
     let pfad = config_pfad();
     if let Some(ordner) = pfad.parent() {
         let _ = fs::create_dir_all(ordner);
@@ -438,9 +490,44 @@ fn standard() -> Config {
     }
 }
 
+/// Tests, die %APPDATA% umbiegen, dürfen nicht gleichzeitig laufen
+#[cfg(test)]
+pub static APPDATA_SPERRE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Kaputte oder fehlende Config: erst die Sicherung, sonst Standard — und dann nie überschreiben
+    #[test]
+    fn kaputte_config_wird_nicht_ueberschrieben() {
+        let _sperre = APPDATA_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("quiver_cfg_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        unsafe { std::env::set_var("APPDATA", &tmp) };
+
+        let mut meine = standard();
+        meine.docks[0].name = "Meins".into();
+        speichere(&meine);
+        assert_eq!(lade().docks[0].name, "Meins");
+        assert!(sicherung_pfad().exists(), "Sicherung angelegt");
+
+        // Kaputt → Sicherung
+        fs::write(config_pfad(), "kaputt [[[").unwrap();
+        assert_eq!(lade().docks[0].name, "Meins");
+        assert!(config_pfad().with_file_name("config.kaputt.toml").exists());
+        assert!(!nur_lesen());
+
+        // Kaputt und keine Sicherung → Standard, aber nichts speichern
+        fs::remove_file(sicherung_pfad()).unwrap();
+        let ersatz = lade();
+        assert!(nur_lesen());
+        speichere(&ersatz);
+        assert_eq!(fs::read_to_string(config_pfad()).unwrap(), "kaputt [[[");
+
+        NUR_LESEN.store(false, Ordering::Relaxed);
+        let _ = fs::remove_dir_all(&tmp);
+    }
 
     /// Eine Config von 0.19 (ohne die neuen Felder) lädt mit sinnvollen Standardwerten
     #[test]

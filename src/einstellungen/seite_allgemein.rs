@@ -22,7 +22,6 @@ impl EinstellungsApp {
         let mut sprache = self.config.allgemein.sprache.clone();
         b::gruppe(ui, tr("Sprache"), |g| {
             g.frei(|ui| {
-                b::hinweis(ui, tr("Automatisch = die Sprache von Windows"), t::TEXT_2);
                 if let Some(neu) = sprach_chips(ui, &sprache) {
                     sprache = neu;
                 }

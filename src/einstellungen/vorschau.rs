@@ -866,13 +866,14 @@ fn zu_dock(kante: Kante, bereich: Rect, p: Pos2) -> (f32, f32) {
     }
 }
 
-/// Hintergrund wie ein Desktop: ruhiger Farbverlauf
+/// Hintergrund wie ein Desktop: ein ruhiges Schiefergrau, oben heller (nur ein Farbton,
+/// damit die Farben des Docks selbst das Bunteste in der Vorschau sind)
 fn tapete(p: &egui::Painter, r: Rect) {
     let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(r.left_top(), Color32::from_rgb(34, 48, 104));
-    mesh.colored_vertex(r.right_top(), Color32::from_rgb(78, 50, 128));
-    mesh.colored_vertex(r.right_bottom(), Color32::from_rgb(112, 52, 108));
-    mesh.colored_vertex(r.left_bottom(), Color32::from_rgb(30, 40, 84));
+    mesh.colored_vertex(r.left_top(), Color32::from_rgb(58, 66, 86));
+    mesh.colored_vertex(r.right_top(), Color32::from_rgb(48, 55, 74));
+    mesh.colored_vertex(r.right_bottom(), Color32::from_rgb(30, 34, 46));
+    mesh.colored_vertex(r.left_bottom(), Color32::from_rgb(38, 43, 58));
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(0, 2, 3);
     p.add(mesh);
