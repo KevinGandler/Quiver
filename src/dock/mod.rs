@@ -109,6 +109,7 @@ const TIMER_ICONS: usize = 14;
 const TIMER_PAPIERKORB: usize = 15;
 /// So lange (Sekunden) muss die Maus auf einem Icon ruhen, bis das Namensschild erscheint
 const TIPP_VERZOEGERUNG: f32 = 0.35;
+const VORSCHAU_VERZOEGERUNG: f32 = 0.6; // so lange auf einer laufenden App, bis die Fenster-Vorschau kommt
 
 /// Fensterklassen-Namen (darüber finden sich die Programmteile gegenseitig)
 pub const STEUER_KLASSE: &str = "QuiverSteuerung";
@@ -136,6 +137,7 @@ struct DockApp {
 
     ziel: Ziel,   // woran wir erkennen, ob die App läuft
     laeuft: bool, // läuft sie gerade?
+    fenster: u8,  // so viele Fenster hat sie offen (höchstens 3)
     punkt: Feder, // Punkt unter dem Icon (0 = weg, 1 = da)
 
     // Einstellbare Animationen (effekte.rs)
@@ -164,6 +166,7 @@ impl DockApp {
             rect: None,
             ziel: laufend::ziel_von(&eintrag_pfad),
             laeuft: false,
+            fenster: 0,
             punkt: Feder::neu(0.0),
             hoch: Feder::neu(0.0),
             glanz: Feder::neu(0.0),
@@ -334,7 +337,6 @@ impl Dock {
 struct Zustand {
     allgemein: Allgemein,
     vollbild: Option<String>, // auf welchem Bildschirm läuft gerade eine Vollbild-App?
-    programme: Vec<String>,   // laufende Programme (für die Punkte)
     docks: Vec<Dock>,
     namen: Vec<(u32, String)>, // Dock-Namen (nur zum Speichern)
     alle_sichtbar: bool,
@@ -464,7 +466,6 @@ pub fn starte() -> Result<(), String> {
             *z.borrow_mut() = Some(Zustand {
                 allgemein: Allgemein::default(),
                 vollbild: None,
-                programme: Vec::new(),
                 docks: Vec::new(),
                 namen: Vec::new(),
                 alle_sichtbar: true,
@@ -474,6 +475,7 @@ pub fn starte() -> Result<(), String> {
 
         STEUER.with(|s| s.set(steuer));
         tipp::klasse_anmelden();
+        crate::fensterbild::klasse_anmelden();
         dunkle_menues();
 
         config_neu_laden(true);
@@ -777,13 +779,18 @@ fn bald_pruefen() {
 /// Prüft, welche Dock-Apps laufen, und weckt die Docks, bei denen sich etwas geändert hat.
 fn laufend_aktualisieren() {
     let programme = laufend::laufende_programme();
+    // Nur nötig, wenn eine App kein Fenster hat (läuft sie im Infobereich?) — einmal für alle
+    let mut prozesse: Option<Vec<String>> = None;
     mit_zustand(|z| {
         for dock in z.docks.iter_mut() {
             let mut geaendert = false;
             for app in dock.apps.iter_mut() {
-                let jetzt = laufend::laeuft(&app.ziel, &programme);
-                if jetzt != app.laeuft {
-                    app.laeuft = jetzt;
+                let fenster = laufend::fenster_zahl(&app.ziel, &programme).min(3) as u8;
+                let laeuft = fenster > 0
+                    || laufend::im_hintergrund(&app.ziel, prozesse.get_or_insert_with(laufend::laufende_prozesse));
+                if fenster != app.fenster || laeuft != app.laeuft {
+                    app.fenster = fenster;
+                    app.laeuft = laeuft;
                     geaendert = true;
                 }
             }
@@ -791,7 +798,6 @@ fn laufend_aktualisieren() {
                 dock.wecken();
             }
         }
-        z.programme = programme;
         // Bei der Gelegenheit: Vollbild auf einem anderen Bildschirm? (Die Windows-Meldung dafür
         // kommt nicht für jeden Bildschirm zuverlässig.)
         vollbild_pruefen(z);

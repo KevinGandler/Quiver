@@ -39,13 +39,9 @@ pub(super) unsafe extern "system" fn steuer_ereignis(fenster: HWND, nachricht: u
         WM_TIMER if w == TIMER_LAUFEND => {
             KillTimer(fenster, TIMER_LAUFEND);
             laufend_aktualisieren();
-            // Steam-Spiele im Dock? Steam trägt "läuft" erst nach ein paar Sekunden ein bzw. aus.
-            let steam = mit_zustand(|z| {
-                z.docks.iter().any(|d| d.apps.iter().any(|a| matches!(a.ziel, laufend::Ziel::Steam(_))))
-            });
-            if steam.unwrap_or(false) {
-                SetTimer(fenster, TIMER_STEAM, 4000, None);
-            }
+            // Alle 4 s nochmal nachsehen: Steam trägt "läuft" erst spät ein, und Programme im
+            // Infobereich (Steam, Epic …) starten und enden ohne Fenster-Ereignis
+            SetTimer(fenster, TIMER_STEAM, 4000, None);
             0
         }
         WM_TIMER if w == TIMER_UPDATE => {
@@ -132,8 +128,7 @@ pub(super) unsafe extern "system" fn steuer_ereignis(fenster: HWND, nachricht: u
             0
         }
         WM_TIMER if w == TIMER_STEAM => {
-            KillTimer(fenster, TIMER_STEAM);
-            laufend_aktualisieren();
+            laufend_aktualisieren(); // Timer läuft weiter (alle 4 s)
             0
         }
         // Bildschirm-Auflösung oder Taskleiste geändert → alle Docks neu ausrichten

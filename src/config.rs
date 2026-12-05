@@ -94,9 +94,12 @@ pub struct Einstellungen {
     pub ecken_radius: f32,
     pub rand_breite: f32, // Dicke des Rands ums Dock (0 = kein Rand; die Trennlinien bleiben)
     pub hover_zoom: f32,
-    pub welle: bool,        // Nachbar-Icons wachsen beim Drüberfahren mit (wie beim Mac)
-    pub laeuft_punkt: bool, // Punkt unter Apps, die gerade laufen
-    pub namen_zeigen: bool, // Namensschild beim Drüberfahren
+    pub welle: bool,            // Nachbar-Icons wachsen beim Drüberfahren mit (wie beim Mac)
+    pub laeuft_punkt: bool,     // Punkt unter Apps, die gerade laufen
+    pub fenster_zahl: bool,     // pro offenem Fenster eine Anzeige (bis 3)
+    pub namen_zeigen: bool,     // Namensschild beim Drüberfahren
+    pub fenster_vorschau: bool, // Vorschau der offenen Fenster beim Drüberfahren
+    pub zuletzt_dateien: bool,  // zuletzt geöffnete Dateien im Rechtsklick-Menü
     pub hintergrund: [u8; 4],
     pub rand: [u8; 4],
     pub hover_farbe: [u8; 4],
@@ -114,7 +117,10 @@ impl Default for Einstellungen {
             hover_zoom: 1.45,
             welle: true,
             laeuft_punkt: true,
+            fenster_zahl: true,
             namen_zeigen: true,
+            fenster_vorschau: true,
+            zuletzt_dateien: true,
             hintergrund: [25, 25, 30, 190],
             rand: [255, 255, 255, 40],
             hover_farbe: [255, 255, 255, 35],

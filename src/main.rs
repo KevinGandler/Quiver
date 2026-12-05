@@ -8,12 +8,14 @@
 mod anim; // Federn für alle Animationen
 mod dock; // Fenster, Maus, Malen, Menüs (Ordner dock/)
 mod effekte; // einstellbare Animationen + Formen (Trennlinie, Lauf-Anzeige) für alle Docks
+mod fensterbild; // Vorschau der offenen Fenster beim Drüberfahren
 mod lage; // Wo sitzt ein Dock? Bildschirme, Position, Größe
 mod menue; // dunkle Rechtsklick-Menüs
 mod render; // Software-Maler (Pixel, Formen, Icons)
 mod schrift; // Text malen
 mod stapel; // Ordner-Stapel (Inhalt neben dem Icon aufklappen)
 mod tipp; // Namensschild über einem Icon
+mod zuletzt; // zuletzt geöffnete Dateien fürs Rechtsklick-Menü
 
 // Apps & Icons
 mod ablage; // Drag & Drop mit Windows (Explorer, Desktop)
@@ -23,8 +25,8 @@ mod laufend; // Läuft eine App gerade? (Fenster, Steam)
 // Einstellungen & Daten
 mod config; // config.toml lesen/schreiben
 mod einstellungen; // Einstellungsfenster (Ordner einstellungen/: Theme, Bausteine, Seiten, Vorschau)
-mod logo;
-mod sprache; // Übersetzungen (Texte im Code sind deutsch, sprachen/*.toml übersetzen sie) // das Quiver-Logo
+mod logo; // das Quiver-Logo
+mod sprache; // Übersetzungen (Texte im Code sind deutsch, sprachen/*.toml übersetzen sie)
 
 // Windows-Anbindung
 mod autostart; // Autostart an/aus

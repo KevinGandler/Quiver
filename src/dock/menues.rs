@@ -53,6 +53,7 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
     const PAPIERKORB_OEFFNEN: usize = 11;
     const PAPIERKORB_LEEREN: usize = 12;
     const PAPIERKORB_DAZU: usize = 13;
+    const ZULETZT: usize = 100; // 100, 101 … = zuletzt geöffnete Dateien
 
     // Was liegt unter der Maus? (und läuft die App gerade?)
     let treffer = mit_dock(fenster, |dock| {
@@ -63,6 +64,13 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
     let laeuft = treffer
         .as_ref()
         .is_some_and(|(i, _, _)| mit_dock(fenster, |d| d.apps.get(*i).is_some_and(|a| a.laeuft)).unwrap_or(false));
+    // Zuletzt geöffnete Dateien der App (nur bei echten Apps, nicht bei Ordnern/Papierkorb)
+    let zuletzt: Vec<std::path::PathBuf> = treffer
+        .as_ref()
+        .filter(|_| mit_dock(fenster, |d| d.e.zuletzt_dateien).unwrap_or(false))
+        .and_then(|(i, _, _)| mit_dock(fenster, |d| d.apps.get(*i).map(|a| a.ziel.clone())).flatten())
+        .map(|ziel| crate::zuletzt::dateien(&ziel, 6))
+        .unwrap_or_default();
     let hat_papierkorb =
         mit_dock(fenster, |d| d.apps.iter().any(|a| a.eintrag.ist_papierkorb() && !a.wird_entfernt)).unwrap_or(true);
 
@@ -84,6 +92,11 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
         }
         Some((_, e, _)) => {
             let echte_datei = !e.pfad.to_lowercase().starts_with("shell:");
+            for (n, datei) in zuletzt.iter().enumerate() {
+                let name = datei.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                eintraege.push((ZULETZT + n, name));
+            }
+            eintraege.push((0, String::new()));
             if laeuft {
                 eintraege.push((NEUES_FENSTER, tr("Neues Fenster öffnen").into()));
             }
@@ -135,6 +148,15 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
     };
 
     match (auswahl, treffer) {
+        (n, Some((i, _, _))) if (ZULETZT..ZULETZT + zuletzt.len()).contains(&n) => {
+            mit_dock(fenster, |d| {
+                if let Some(app) = d.apps.get_mut(i) {
+                    app.huepfen = Some(Instant::now());
+                }
+                d.wecken();
+            });
+            starte_mit(&zuletzt[n - ZULETZT].to_string_lossy(), None, false);
+        }
         (ADMIN, Some((_, e, _))) => {
             starte_mit(&e.pfad, None, true);
         }

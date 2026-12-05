@@ -814,7 +814,22 @@ impl Vorschau {
             }
             if z.punkt.wert > 0.01 {
                 let deck = v.deck.min(z.da.wert.clamp(0.0, 1.0));
-                dock::male_laeuft(&mut l, &lokal, *r, kante, an.punkt, &an.laufend, z.punkt.wert, deck, m, stil);
+                // Die 3. App hat in der Vorschau zwei Fenster offen, damit man "Mehrere Fenster" sieht
+                let zweite_laufende = trenner[..k].iter().filter(|t| !**t).count() == 2;
+                let fenster = if e.fenster_zahl && zweite_laufende { 2 } else { 1 };
+                dock::male_laeuft(
+                    &mut l,
+                    &lokal,
+                    *r,
+                    kante,
+                    an.punkt,
+                    &an.laufend,
+                    z.punkt.wert,
+                    deck,
+                    m,
+                    stil,
+                    fenster,
+                );
             }
         }
 

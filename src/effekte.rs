@@ -220,13 +220,16 @@ impl Verformung {
     }
 }
 
+/// Langsam und weich, ohne Überschwingen — für "Wachsen" und langsames Einblenden
+const LANGSAM: Art = Art { steifheit: 70.0, daempfung: 1.0 };
+
 /// Grund-Feder mit anderem "Charakter" (für Platz machen, Ausblenden)
 fn charakter(stil: u8, basis: Art) -> Art {
     match stil {
-        1 => Art { steifheit: basis.steifheit * 0.55, daempfung: 1.0 }, // weich
-        2 => Art { steifheit: basis.steifheit * 0.8, daempfung: 0.42 }, // federnd
-        3 => Art { steifheit: basis.steifheit * 2.6, daempfung: basis.daempfung.max(0.8) }, // knackig
-        4 => Art { steifheit: basis.steifheit * 0.22, daempfung: 1.0 }, // träge
+        1 => Art { steifheit: basis.steifheit * 0.4, daempfung: 1.0 }, // weich
+        2 => Art { steifheit: basis.steifheit * 0.8, daempfung: 0.3 }, // federnd
+        3 => Art { steifheit: basis.steifheit * 4.0, daempfung: 1.0 }, // knackig
+        4 => Art { steifheit: basis.steifheit * 0.15, daempfung: 1.0 }, // träge
         5 => Art { steifheit: basis.steifheit * 60.0, daempfung: 1.0 }, // sofort
         _ => basis,
     }
@@ -246,7 +249,7 @@ pub fn hover(e: &Effekt) -> HoverZiel {
     let s = e.staerke();
     let (zoom, hoch, glanz, huepfer) = match e.stil() {
         1 => (0.0, 0.2 * s, 0.0, false),
-        2 => (1.0, 0.12 * s, 0.0, false),
+        2 => (1.0, 0.25 * s, 0.0, false),
         3 => (0.0, 0.0, 0.9 * s, false),
         4 => (0.4, 0.0, 0.0, true),
         5 => (0.0, 0.0, 0.0, false),
@@ -263,7 +266,7 @@ pub fn hover_feder(e: &Effekt) -> Art {
 /// Hüpfer beim Drüberfahren: kurzer Hopser nach `t` Sekunden (None = vorbei)
 pub fn hover_huepfer(e: &Effekt, t: f32) -> Option<f32> {
     let dauer = 0.32 / e.tempo();
-    (t < dauer).then(|| (std::f32::consts::PI * t / dauer).sin() * 0.14 * e.staerke())
+    (t < dauer).then(|| (std::f32::consts::PI * t / dauer).sin() * 0.3 * e.staerke())
 }
 
 // ── Klicken ─────────────────────────────────────────────────
@@ -287,8 +290,8 @@ pub fn klick(e: &Effekt, druck: f32) -> Verformung {
     let mut v = Verformung::default();
     match e.stil() {
         1 => v.deck = (1.0 - tief * 3.0).clamp(0.2, 1.0),
-        2 => v.dw = -tief * 0.6,
-        3 => v.skala = 1.0 + tief * 0.6,
+        2 => v.dw = -tief * 1.5,
+        3 => v.skala = 1.0 + tief * 1.5,
         4 => v.hell = tief * 5.0,
         5 => {}
         _ => {
@@ -320,14 +323,14 @@ pub fn starten(e: &Effekt, t: f32) -> Option<Verformung> {
             if t >= dauer {
                 return None;
             }
-            v.skala = 1.0 + 0.14 * s * (2.0 * pi * t / dauer).sin().abs() * (1.0 - t / dauer);
+            v.skala = 1.0 + 0.3 * s * (2.0 * pi * t / dauer).sin().abs() * (1.0 - t / dauer);
         }
         3 => {
             let dauer = 0.6 / tempo;
             if t >= dauer {
                 return None;
             }
-            v.du = 0.08 * s * (6.0 * pi * t / dauer).sin() * (1.0 - t / dauer);
+            v.du = 0.28 * s * (6.0 * pi * t / dauer).sin() * (1.0 - t / dauer);
         }
         4 => {
             let dauer = 0.9 / tempo;
@@ -358,7 +361,8 @@ pub fn da_feder(an: &Animationen, rein: bool) -> Art {
         let e = &an.einfuegen;
         let federn = e.staerke().max(0.2);
         let art = match e.stil() {
-            1 | 2 => anim::SANFT,
+            1 => LANGSAM,
+            2 => anim::SANFT,
             3 | 4 => Art { steifheit: 340.0, daempfung: (0.7 / federn).clamp(0.25, 1.0) },
             5 => Art { steifheit: 300.0, daempfung: (0.3 / federn).clamp(0.15, 1.0) },
             _ => Art { steifheit: anim::POP.steifheit, daempfung: (anim::POP.daempfung / federn).clamp(0.2, 1.0) },
@@ -454,7 +458,8 @@ pub fn ausblenden_feder(an: &Animationen) -> Art {
 
 pub fn laufend_feder(e: &Effekt) -> Art {
     let art = match e.stil() {
-        1..=3 => anim::SANFT,
+        1 => LANGSAM,
+        2 | 3 => anim::SANFT,
         4 => Art { steifheit: 300.0, daempfung: 0.25 },
         5 => Art { steifheit: anim::SANFT.steifheit * 60.0, daempfung: 1.0 },
         _ => anim::POP,
@@ -477,7 +482,8 @@ pub fn laufend(e: &Effekt, p: f32) -> (f32, f32, f32) {
 
 pub fn namensschild_feder(e: &Effekt) -> Art {
     let art = match e.stil() {
-        4 => Art { steifheit: 300.0, daempfung: 0.5 },
+        1 => LANGSAM,
+        4 => Art { steifheit: 300.0, daempfung: 0.35 },
         5 => Art { steifheit: anim::SANFT.steifheit * 60.0, daempfung: 1.0 },
         _ => anim::SANFT,
     };
@@ -491,9 +497,9 @@ pub fn namensschild(e: &Effekt, deck: f32) -> (f32, f32) {
     let s = e.staerke();
     match e.stil() {
         1 | 5 => (0.0, 0.0),
-        2 => (rest * 18.0 * s, 0.0),
-        3 => (0.0, rest * 14.0 * s),
-        4 => (rest * 10.0 * s, 0.0),
+        2 => (rest * 28.0 * s, 0.0),
+        3 => (0.0, rest * 20.0 * s),
+        4 => (rest * 20.0 * s, 0.0),
         _ => (rest * 6.0 * s, 0.0),
     }
 }
@@ -615,5 +621,105 @@ mod tests {
                 assert!(hover_huepfer(&e, 2.0).is_none());
             }
         }
+    }
+
+    // ── Jede Variante muss sichtbar anders aussehen ──────────
+
+    const SCHRITT: f32 = 1.0 / 120.0;
+    type Bild = [f32; 6];
+
+    fn bild(v: Verformung) -> Bild {
+        // Leuchten/Aufhellen sind Helligkeiten, keine Längen: schwächer gewichten
+        [v.du, v.dw, v.skala - 1.0, v.deck - 1.0, v.glanz * 0.3, v.hell * 0.3]
+    }
+
+    /// 1,5 s einer Feder von `start` nach `ziel`, jeder Wert durch `f` in ein Bild
+    fn feder_bahn(art: Art, start: f32, ziel: f32, mut f: impl FnMut(f32) -> Bild) -> Vec<Bild> {
+        let mut feder = anim::Feder::neu(start);
+        (0..180)
+            .map(|_| {
+                feder.schritt(ziel, SCHRITT, art, 0.001);
+                f(feder.wert)
+            })
+            .collect()
+    }
+
+    /// Größter Unterschied zwischen zwei Bahnen (in Anteilen der Icon-Größe)
+    fn abstand(a: &[Bild], b: &[Bild]) -> f32 {
+        a.iter().zip(b).flat_map(|(x, y)| x.iter().zip(y).map(|(p, q)| (p - q).abs())).fold(0.0, f32::max)
+    }
+
+    fn alle_verschieden(fehler: &mut Vec<String>, gruppe: &str, bahn: impl Fn(Effekt) -> Vec<Bild>) {
+        let bahnen: Vec<Vec<Bild>> = (0..6).map(|stil| bahn(Effekt { stil, ..Default::default() })).collect();
+        for a in 0..6 {
+            for b in a + 1..6 {
+                let d = abstand(&bahnen[a], &bahnen[b]);
+                // 15 % der Icon-Größe (Standard-Klick vs. "Keine" liegt bei 17 % — Standard bleibt, wie er ist)
+                if d < 0.15 {
+                    fehler.push(format!("{gruppe}: Variante {a} und {b} sehen fast gleich aus ({d:.3})"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn varianten_unterscheiden_sich_deutlich() {
+        let mut fehler = Vec::new();
+        alle_verschieden(&mut fehler, "Drüberfahren", |e| {
+            let ziel = hover(&e);
+            let mut t = 0.0;
+            feder_bahn(hover_feder(&e), 0.0, 1.0, |p| {
+                t += SCHRITT;
+                let hopser = if ziel.huepfer { hover_huepfer(&e, t).unwrap_or(0.0) } else { 0.0 };
+                // volle Vergrößerung = +45 % (Standard-Zoom)
+                bild(Verformung {
+                    dw: ziel.hoch * p + hopser,
+                    skala: 1.0 + 0.45 * ziel.zoom * p,
+                    glanz: ziel.glanz * p,
+                    ..Default::default()
+                })
+            })
+        });
+        alle_verschieden(&mut fehler, "Klicken", |e| {
+            feder_bahn(klick_feder(&e), 1.0, klick_ziel(&e), |d| bild(klick(&e, d)))
+        });
+        alle_verschieden(&mut fehler, "App starten", |e| {
+            (0..180).map(|i| bild(starten(&e, i as f32 * SCHRITT).unwrap_or_default())).collect()
+        });
+        alle_verschieden(&mut fehler, "Icon hinzufügen", |e| {
+            let an = Animationen { einfuegen: e, ..Default::default() };
+            feder_bahn(da_feder(&an, true), 0.0, 1.0, |da| bild(erscheinen(&an, da, false)))
+        });
+        alle_verschieden(&mut fehler, "Icon entfernen", |e| {
+            let an = Animationen { entfernen: e, ..Default::default() };
+            feder_bahn(da_feder(&an, false), 1.0, 0.0, |da| bild(erscheinen(&an, da, true)))
+        });
+        alle_verschieden(&mut fehler, "Platz machen", |e| {
+            let an = Animationen { sortieren: e, ..Default::default() };
+            feder_bahn(sortieren_feder(&an), 0.0, 1.0, |x| [x, 0.0, 0.0, 0.0, 0.0, 0.0])
+        });
+        alle_verschieden(&mut fehler, "Laufende App", |e| {
+            feder_bahn(laufend_feder(&e), 0.0, 1.0, |p| {
+                let (gross, deck, weg) = laufend(&e, p);
+                [gross - 1.0, deck - 1.0, weg, 0.0, 0.0, 0.0]
+            })
+        });
+        alle_verschieden(&mut fehler, "Namensschild", |e| {
+            feder_bahn(namensschild_feder(&e), 0.0, 1.0, |deck| {
+                let (weg, seite) = namensschild(&e, deck);
+                // Pixel → Anteil eines 48er-Icons
+                [weg / 48.0, seite / 48.0, deck.clamp(0.0, 1.0) - 1.0, 0.0, 0.0, 0.0]
+            })
+        });
+        alle_verschieden(&mut fehler, "Dock erscheint", |e| {
+            let mut b: Bild = [0.0; 6];
+            for (i, w) in b.iter_mut().take(4).enumerate() {
+                *w = einblenden_start(&e, i * 2, 7).map_or(1.0, |s| s * 2.0);
+            }
+            b[4] = einblenden_gleiten(&e) as u8 as f32;
+            b[5] = einblenden_sofort(&e) as u8 as f32;
+            vec![b]
+        });
+        assert!(fehler.is_empty(), "{}", fehler.join("\n"));
     }
 }

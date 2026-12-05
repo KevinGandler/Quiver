@@ -29,6 +29,9 @@ pub enum Ziel {
     Store(String, String),
     /// Steam-Spiel (über einen steam://rungameid/…-Link gestartet): die Spiel-Nummer
     Steam(u64),
+    /// App aus dem Startmenü, die sich nur über ihre App-Kennung zu erkennen gibt (z. B.
+    /// Chromium-Browser wie Helium): Windows hängt diese Kennung an jedes ihrer Fenster
+    Aumid(String),
     /// Lässt sich nicht erkennen (Ordner, Webseite ...)
     Unbekannt,
 }
@@ -37,6 +40,9 @@ pub enum Ziel {
 pub fn ziel_von(pfad: &str) -> Ziel {
     let klein = pfad.to_lowercase();
     if let Some(rest) = klein.strip_prefix(r"shell:appsfolder\") {
+        if let Some(nummer) = steam_nummer(rest) {
+            return Ziel::Steam(nummer); // "shell:AppsFolder\steam://rungameid/123"
+        }
         // "Paketname_Kennung!App" → Paketname + Kennung
         let familie = rest.split('!').next().unwrap_or(rest);
         if let Some((name, kennung)) = familie.rsplit_once('_') {
@@ -45,7 +51,7 @@ pub fn ziel_von(pfad: &str) -> Ziel {
         // Keine Store-App, sondern ein normales Programm aus dem Startmenü → dessen EXE
         return match crate::ablage::startmenue_ziel(pfad) {
             Some(exe) => Ziel::Exe(exe.to_lowercase()),
-            None => Ziel::Unbekannt,
+            None => Ziel::Aumid(rest.to_string()),
         };
     }
     if klein.ends_with(".exe") {
@@ -73,32 +79,72 @@ pub fn ziel_von(pfad: &str) -> Ziel {
     Ziel::Unbekannt
 }
 
-/// Alle laufenden Programme mit sichtbarem Hauptfenster (Pfade, klein geschrieben)
-pub fn laufende_programme() -> Vec<String> {
-    let mut pfade: Vec<String> = hauptfenster().into_iter().map(|(_, pfad)| pfad).collect();
+/// Alle Fenster, die auch die Taskleiste zeigen würde: (Fenster, Pfad der EXE in klein).
+/// Ein Eintrag pro Fenster — hat ein Programm 3 Fenster offen, steht es 3-mal drin.
+pub fn laufende_programme() -> Vec<(HWND, String)> {
+    hauptfenster()
+}
+
+/// Wie viele Fenster hat die App mit diesem Ziel offen? (0 = keins)
+pub fn fenster_zahl(ziel: &Ziel, programme: &[(HWND, String)]) -> usize {
+    match ziel {
+        // Steam-Spiele erkennen wir nur am Spielstatus, nicht an Fenstern
+        Ziel::Steam(nummer) => steam_laeuft(*nummer) as usize,
+        _ => programme.iter().filter(|(f, pfad)| fenster_passt(ziel, *f, pfad)).count(),
+    }
+}
+
+/// Läuft das Programm, auch ohne sichtbares Fenster (z. B. nur unten rechts im Infobereich wie
+/// Steam oder der Epic Launcher)? `prozesse`: von `laufende_prozesse`
+pub fn im_hintergrund(ziel: &Ziel, prozesse: &[String]) -> bool {
+    matches!(ziel, Ziel::Exe(pfad) if prozesse.iter().any(|p| exe_passt(pfad, p)))
+}
+
+/// Pfade aller laufenden Programme (klein geschrieben), mit und ohne Fenster
+pub fn laufende_prozesse() -> Vec<String> {
+    use windows_sys::Win32::System::ProcessStatus::K32EnumProcesses;
+    let mut ids = vec![0u32; 4096];
+    let mut bytes = 0u32;
+    if unsafe { K32EnumProcesses(ids.as_mut_ptr(), (ids.len() * 4) as u32, &mut bytes) } == 0 {
+        return Vec::new();
+    }
+    ids.truncate(bytes as usize / 4);
+    let mut pfade: Vec<String> = ids.into_iter().filter_map(|id| unsafe { pfad_von_prozess(id) }).collect();
     pfade.sort();
     pfade.dedup();
     pfade
 }
 
-/// Läuft eine App mit diesem Ziel?
-pub fn laeuft(ziel: &Ziel, programme: &[String]) -> bool {
+/// Gehört ein Fenster (mit dem Pfad seines Programms) zu diesem Ziel?
+fn fenster_passt(ziel: &Ziel, fenster: HWND, pfad: &str) -> bool {
     match ziel {
-        Ziel::Exe(pfad) => programme.binary_search(pfad).is_ok(),
-        Ziel::Steam(nummer) => steam_laeuft(*nummer),
-        _ => programme.iter().any(|p| gehoert_zu(ziel, p)),
+        Ziel::Aumid(kennung) => unsafe { app_kennung(fenster) }.is_some_and(|k| k.eq_ignore_ascii_case(kennung)),
+        _ => gehoert_zu(ziel, pfad),
     }
+}
+
+/// Dieselbe EXE — oder eine gleichnamige in einem Unterordner davon. So erkennen wir Programme,
+/// die sich in Versions-Ordner aktualisieren (Discord: …\Discord\app-1.0.9270\Discord.exe).
+pub(crate) fn exe_passt(ziel: &str, programm: &str) -> bool {
+    if programm == ziel {
+        return true;
+    }
+    let Some((ordner, name)) = ziel.rsplit_once('\\') else { return false };
+    programm
+        .strip_prefix(ordner)
+        .and_then(|rest| rest.strip_prefix('\\'))
+        .is_some_and(|rest| rest.ends_with(&format!("\\{name}")))
 }
 
 /// Gehört ein Programm (Pfad der EXE, klein geschrieben) zu diesem Ziel?
 fn gehoert_zu(ziel: &Ziel, programm: &str) -> bool {
     match ziel {
-        Ziel::Exe(pfad) => programm == pfad,
+        Ziel::Exe(pfad) => exe_passt(pfad, programm),
         // Store-Apps liegen in "…\WindowsApps\Paketname_1.2.3.0_x64__Kennung\…"
         Ziel::Store(name, kennung) => {
             programm.contains(&format!(r"\{name}_")) && programm.contains(&format!("__{kennung}"))
         }
-        Ziel::Steam(_) | Ziel::Unbekannt => false,
+        Ziel::Steam(_) | Ziel::Aumid(_) | Ziel::Unbekannt => false, // Aumid: siehe fenster_passt
     }
 }
 
@@ -107,7 +153,7 @@ pub fn fenster_von(ziel: &Ziel) -> Vec<HWND> {
     if matches!(ziel, Ziel::Steam(_) | Ziel::Unbekannt) {
         return Vec::new(); // da wissen wir nicht, welche EXE dahintersteckt
     }
-    hauptfenster().into_iter().filter(|(_, pfad)| gehoert_zu(ziel, pfad)).map(|(f, _)| f).collect()
+    hauptfenster().into_iter().filter(|(f, pfad)| fenster_passt(ziel, *f, pfad)).map(|(f, _)| f).collect()
 }
 
 /// Klick auf eine App, die schon läuft — wie bei der Taskleiste:
@@ -137,7 +183,7 @@ pub fn umschalten(ziel: &Ziel) -> bool {
 /// Holt ein Fenster nach vorne. Windows erlaubt das nicht immer (Schutz davor, dass Programme
 /// sich ungefragt vordrängeln). Klappt es nicht direkt, hängen wir uns kurz an den Eingabe-Thread
 /// des vorderen Fensters an — dann gilt der Klick aufs Dock als "vom selben Programm".
-unsafe fn nach_vorne(fenster: HWND) {
+pub unsafe fn nach_vorne(fenster: HWND) {
     if IsIconic(fenster) != 0 {
         ShowWindowAsync(fenster, SW_RESTORE);
     }
@@ -273,6 +319,11 @@ unsafe fn klassen_name(fenster: HWND) -> String {
 unsafe fn prozess_pfad(fenster: HWND) -> Option<String> {
     let mut pid = 0u32;
     GetWindowThreadProcessId(fenster, &mut pid);
+    pfad_von_prozess(pid)
+}
+
+/// Pfad der EXE eines Prozesses (klein geschrieben)
+unsafe fn pfad_von_prozess(pid: u32) -> Option<String> {
     let prozess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
     if prozess.is_null() {
         return None;
@@ -287,7 +338,7 @@ unsafe fn prozess_pfad(fenster: HWND) -> Option<String> {
 /// Wohin zeigt eine Verknüpfung (.lnk)? Über den Windows-Baustein "ShellLink".
 /// None, wenn die Verknüpfung Zusätze hat (dann startet die EXE etwas anderes, z. B. ein Spiel).
 /// (COM-Objekt: wir rufen seine Funktionen direkt über ihre Nummer in der Funktionstabelle auf.)
-fn verknuepfung_aufloesen(pfad: &str) -> Option<String> {
+pub(crate) fn verknuepfung_aufloesen(pfad: &str) -> Option<String> {
     const CLSID_SHELL_LINK: GUID = GUID::from_u128(0x00021401_0000_0000_C000_000000000046);
     const IID_ISHELL_LINK_W: GUID = GUID::from_u128(0x000214F9_0000_0000_C000_000000000046);
     const IID_IPERSIST_FILE: GUID = GUID::from_u128(0x0000010B_0000_0000_C000_000000000046);
@@ -350,19 +401,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exe_in_versions_ordner() {
+        let ziel = r"c:\users\k\appdata\local\discord\discord.exe";
+        assert!(exe_passt(ziel, ziel));
+        assert!(exe_passt(ziel, r"c:\users\k\appdata\local\discord\app-1.0.9270\discord.exe"));
+        assert!(!exe_passt(ziel, r"c:\users\k\appdata\local\discord\app-1.0.9270\update.exe"));
+        assert!(!exe_passt(ziel, r"c:\users\k\appdata\local\discordptb\discord.exe"));
+    }
+
+    #[test]
+    fn helium_wird_app_kennung() {
+        assert!(matches!(ziel_von(r"shell:AppsFolder\Helium.UJWQB7"), Ziel::Aumid(k) if k == "helium.ujwqb7"));
+    }
+
+    #[test]
     fn store_app_erkennen() {
         let ziel = ziel_von(r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App");
         let pfad = r"c:\program files\windowsapps\microsoft.windowscalculator_11.2405.2.0_x64__8wekyb3d8bbwe\calculatorapp.exe";
         assert!(gehoert_zu(&ziel, pfad));
         assert!(!gehoert_zu(&ziel, r"c:\windows\explorer.exe"));
-        assert!(laeuft(&ziel, &[pfad.to_string()]));
+        assert_eq!(fenster_zahl(&ziel, &[(null_mut(), pfad.to_string()), (null_mut(), pfad.to_string())]), 2);
     }
 
     #[test]
     fn exe_erkennen() {
         let ziel = ziel_von(r"C:\Windows\explorer.exe");
         assert!(gehoert_zu(&ziel, r"c:\windows\explorer.exe"));
-        assert!(laeuft(&ziel, &[r"c:\a.exe".into(), r"c:\windows\explorer.exe".into()]));
+        // ein Eintrag pro Fenster
+        let liste = [r"c:\a.exe", r"c:\windows\explorer.exe", r"c:\windows\explorer.exe", r"c:\z.exe"]
+            .map(|p| (null_mut(), p.to_string()));
+        assert_eq!(fenster_zahl(&ziel, &liste), 2);
+        assert_eq!(fenster_zahl(&ziel_von(r"C:\b.exe"), &liste), 0);
         assert!(fenster_von(&Ziel::Unbekannt).is_empty());
     }
+}
+
+/// Die App-Kennung (AppUserModelID), die ein Programm seinem Fenster gegeben hat — falls es eine hat.
+unsafe fn app_kennung(fenster: HWND) -> Option<String> {
+    use windows_sys::Win32::Foundation::PROPERTYKEY;
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::PropertiesSystem::SHGetPropertyStoreForWindow;
+    const IID_PROPERTY_STORE: GUID = GUID::from_u128(0x886D8EEB_8CF2_4446_8D02_CDBA1DBDCF99);
+    const APP_ID: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 5 };
+    let mut speicher: *mut c_void = null_mut();
+    if SHGetPropertyStoreForWindow(fenster, &IID_PROPERTY_STORE, &mut speicher) < 0 || speicher.is_null() {
+        return None;
+    }
+    let tabelle = *(speicher as *const *const usize);
+    type GetValue = unsafe extern "system" fn(*mut c_void, *const PROPERTYKEY, *mut [u64; 3]) -> i32;
+    type Release = unsafe extern "system" fn(*mut c_void) -> u32;
+    let get_value: GetValue = std::mem::transmute(*tabelle.add(5));
+    let release: Release = std::mem::transmute(*tabelle.add(2));
+    // PROPVARIANT: Typ in den ersten 2 Bytes, bei Text (VT_LPWSTR = 31) der Zeiger ab Byte 8
+    let mut wert = [0u64; 3];
+    let mut kennung = None;
+    if get_value(speicher, &APP_ID, &mut wert) >= 0 && (wert[0] & 0xFFFF) == 31 {
+        let text = wert[1] as *mut u16;
+        if !text.is_null() {
+            let laenge = (0..).take_while(|&i| *text.add(i) != 0).count();
+            kennung = Some(String::from_utf16_lossy(std::slice::from_raw_parts(text, laenge)));
+            CoTaskMemFree(text as *const c_void);
+        }
+    }
+    release(speicher);
+    kennung
 }

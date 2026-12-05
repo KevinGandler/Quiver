@@ -363,6 +363,16 @@ impl EinstellungsApp {
                 tr("Kleines Schild mit dem App-Namen beim Drüberfahren"),
                 &mut e.namen_zeigen,
             );
+            g.schalter(
+                tr("Fenster-Vorschau"),
+                tr("Bleibt die Maus kurz auf einer offenen App, erscheinen ihre Fenster als kleine Bilder"),
+                &mut e.fenster_vorschau,
+            );
+            g.schalter(
+                tr("Zuletzt geöffnete Dateien"),
+                tr("Rechtsklick auf eine App zeigt die Dateien, die du zuletzt damit geöffnet hast"),
+                &mut e.zuletzt_dateien,
+            );
         });
         b::gruppe(ui, tr("Anzeige"), |g| {
             g.schalter(
@@ -370,6 +380,13 @@ impl EinstellungsApp {
                 tr("Balken unter Apps, die gerade geöffnet sind"),
                 &mut dock.einstellungen.laeuft_punkt,
             );
+            if dock.einstellungen.laeuft_punkt {
+                g.schalter(
+                    tr("Mehrere Fenster zeigen"),
+                    tr("Eine Markierung pro offenem Fenster, höchstens drei"),
+                    &mut dock.einstellungen.fenster_zahl,
+                );
+            }
             if let Some(neu) = g.auswahl(
                 tr("Ebene"),
                 tr("Nur Desktop = liegt hinter allen Fenstern"),

@@ -337,17 +337,42 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
     }
     dock.verpuffen.retain(|v| v.rest.wert > 0.01);
 
-    // ── Namensschild (Tooltip) ─────────────────────────────
-    let tipp_fuer = hover
-        .filter(|_| dock.e.namen_zeigen && dock.gedrueckt.is_none() && dock.verschieben.is_none() && !ziehen_aktiv);
-    match (tipp_fuer, dock.hover_seit) {
+    // ── Namensschild (Tooltip) und Fenster-Vorschau ────────
+    let ruhig_auf = hover.filter(|_| {
+        (dock.e.namen_zeigen || dock.e.fenster_vorschau)
+            && dock.gedrueckt.is_none()
+            && dock.verschieben.is_none()
+            && !ziehen_aktiv
+    });
+    match (ruhig_auf, dock.hover_seit) {
         (Some(k), Some((alt, _))) if alt == k => {}
         (Some(k), _) => dock.hover_seit = Some((k, jetzt)),
         (None, _) => dock.hover_seit = None,
     }
+    let gewartet = dock.hover_seit.map_or(0.0, |(_, seit)| seit.elapsed().as_secs_f32());
+
+    // Fenster-Vorschau: nach kurzem Verweilen auf einer laufenden App (geht von selbst wieder zu)
+    let vorschau_app = dock
+        .hover_seit
+        .filter(|_| dock.e.fenster_vorschau && gewartet >= VORSCHAU_VERZOEGERUNG)
+        .and_then(|(k, _)| dock.apps.get(k))
+        .filter(|app| app.fenster > 0)
+        .and_then(|app| app.rect.map(|r| (app, achse.zu_bildschirm(r))));
+    if let Some((app, anker)) = vorschau_app {
+        if !crate::fensterbild::zeigt_fuer(&app.eintrag.pfad, anker) {
+            let quellen = laufend::fenster_von(&app.ziel);
+            crate::fensterbild::zeigen(&app.eintrag.pfad, &quellen, anker, dock.kante, dock.skalierung);
+        }
+    }
+    if dock.gedrueckt.is_some() || ziehen_aktiv {
+        crate::fensterbild::schliessen(); // Klick oder Ziehen auf dem Icon → Vorschau stört nur
+    }
+    let vorschau_offen = crate::fensterbild::offen();
+
     let schon_sichtbar = dock.tipp.as_ref().is_some_and(|t| t.ist_sichtbar());
-    let zeigen =
-        dock.hover_seit.filter(|(_, seit)| schon_sichtbar || seit.elapsed().as_secs_f32() >= TIPP_VERZOEGERUNG);
+    let zeigen = dock
+        .hover_seit
+        .filter(|_| dock.e.namen_zeigen && !vorschau_offen && (schon_sichtbar || gewartet >= TIPP_VERZOEGERUNG));
     match zeigen.and_then(|(k, _)| dock.apps.get(k).and_then(|app| app.rect.map(|r| (app.eintrag.name.clone(), r)))) {
         Some((name, r)) => {
             let anker = achse.zu_bildschirm(r);
@@ -358,8 +383,8 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
             if let Some(t) = dock.tipp.as_mut() {
                 t.verstecke();
             }
-            // Noch am Warten auf die Verzögerung? Dann weiter Bilder malen.
-            if dock.hover_seit.is_some() {
+            // Noch am Warten auf eine Verzögerung? Dann weiter Bilder malen (danach nicht mehr).
+            if dock.hover_seit.is_some() && gewartet < VORSCHAU_VERZOEGERUNG.max(TIPP_VERZOEGERUNG) + 0.05 {
                 bewegt = true;
             }
         }
@@ -523,7 +548,8 @@ pub(super) fn zeichnen(dock: &mut Dock, achse: &Achse, g: f32, kante: f32, auslo
         // Anzeige für laufende Apps
         if app.punkt.wert > 0.01 {
             let deck = v.deck.min(app.da.wert.clamp(0.0, 1.0));
-            male_laeuft(&mut l, &lokal, r, dock.kante, an.punkt, &an.laufend, app.punkt.wert, deck, s, &stil);
+            let fenster = if dock.e.fenster_zahl { app.fenster } else { 1 };
+            male_laeuft(&mut l, &lokal, r, dock.kante, an.punkt, &an.laufend, app.punkt.wert, deck, s, &stil, fenster);
         }
     }
 
@@ -608,6 +634,7 @@ pub(crate) fn male_laeuft(
     deck: f32,
     s: f32,
     stil: &Stil,
+    fenster: u8,
 ) {
     let (f, d2, versatz) = effekte::laufend(e, p);
     let deck = deck * d2;
@@ -624,17 +651,30 @@ pub(crate) fn male_laeuft(
         pille(l, lokal, form.vergroessert(1.2 * s), stil.kontrast, deck);
         pille(l, lokal, form, stil.akzent, deck);
     };
+    // Mehrere Fenster: Balken/Strich teilen sich in n Stücke (gleiche Gesamtlänge), Punkte reihen sich
+    let n = fenster.clamp(1, 3) as f32;
+    let reihe = |l: &mut Leinwand, laenge: f32, dicke: f32| {
+        let luecke = dicke * 1.2;
+        let stueck = ((laenge - luecke * (n - 1.0)) / n).max(dicke);
+        let start = mu - (stueck * n + luecke * (n - 1.0)) / 2.0;
+        for k in 0..n as usize {
+            let x = start + k as f32 * (stueck + luecke);
+            mit_rand(l, Rechteck { x, y: mitte_w - dicke / 2.0, b: stueck, h: dicke });
+        }
+    };
     match form {
         1 => {
             // Punkt
             let d = (r.b * 0.13).max(6.0 * s) * f.min(1.3);
-            mit_rand(l, kreis(mu, mitte_w, d));
+            for k in 0..n as usize {
+                mit_rand(l, kreis(mu + (k as f32 - (n - 1.0) / 2.0) * d * 1.7, mitte_w, d));
+            }
         }
         2 => {
             // Langer, dünner Strich
             let dicke = (r.b * 0.05).max(3.0 * s);
             let laenge = (r.b * 0.62 * f).max(dicke * f.min(1.0));
-            mit_rand(l, Rechteck { x: mu - laenge / 2.0, y: mitte_w - dicke / 2.0, b: laenge, h: dicke });
+            reihe(l, laenge, dicke);
         }
         3 => {
             // Leuchten: weicher Schein am Fuß des Icons
@@ -656,16 +696,22 @@ pub(crate) fn male_laeuft(
             l.abgerundet(p, p.b.min(p.h) * 0.24, rand, durchsichtig, farbe);
         }
         5 => {
-            // Punkt oben in der Ecke (wie ein Abzeichen)
-            let d = (r.b * 0.16).max(6.0 * s) * f.min(1.3);
+            // Punkt oben in der Ecke (wie ein Abzeichen) — bei mehreren Fenstern größer, mit Zahl
+            let mehrere = fenster > 1;
+            let d = (r.b * 0.16).max(6.0 * s) * f.min(1.3) * if mehrere { 1.9 } else { 1.0 };
             let w = if oben { r.y + d * 0.55 } else { r.y + r.h - d * 0.55 };
-            mit_rand(l, kreis(r.x + r.b - d * 0.55, w, d));
+            let punkt = kreis(r.x + r.b - d * 0.55, w, d);
+            mit_rand(l, punkt);
+            if mehrere {
+                ziffer(l, lokal(punkt), fenster.min(3), stil.kontrast, deck);
+            }
         }
         _ => {
             // Balken (so war es schon immer)
             let dicke = (r.b * 0.085).max(4.5 * s);
-            let laenge = (r.b * 0.32 * f).max(dicke * f.min(1.0));
-            mit_rand(l, Rechteck { x: mu - laenge / 2.0, y: mitte_w - dicke / 2.0, b: laenge, h: dicke });
+            // Bei mehreren Fenstern etwas länger, damit die Stücke nicht zu Punkten schrumpfen
+            let laenge = (r.b * (0.32 + 0.1 * (n - 1.0)) * f).max(dicke * f.min(1.0));
+            reihe(l, laenge, dicke);
         }
     }
 }
@@ -787,3 +833,19 @@ pub(super) fn puffer_freigeben(dock: &mut Dock) {
 // ═══════════════════════════════════════════════════════════════
 //  Maus, Klicks, Drag & Drop
 // ═══════════════════════════════════════════════════════════════
+
+/// Eine "2" oder "3" aus Strichen (wie eine Digitalanzeige), mittig in `p` (Pixel). Bewusst ohne
+/// Schrift: kostet fast nichts pro Bild und steht bei Docks links/rechts nicht auf der Seite.
+fn ziffer(l: &mut Leinwand, p: Rechteck, zahl: u8, farbe: Farbe, deck: f32) {
+    let (cx, cy) = p.mitte();
+    let h = p.h * 0.5;
+    let b = h * 0.62;
+    let t = (h * 0.17).max(1.2);
+    let (x0, x1, y0, y1) = (cx - b / 2.0, cx + b / 2.0, cy - h / 2.0, cy + h / 2.0);
+    let waag = |y: f32| Rechteck { x: x0 - t / 2.0, y: y - t / 2.0, b: b + t, h: t };
+    let senk = |x: f32, von: f32, bis: f32| Rechteck { x: x - t / 2.0, y: von, b: t, h: bis - von };
+    let unten = if zahl == 2 { senk(x0, cy, y1) } else { senk(x1, cy, y1) };
+    for strich in [waag(y0), waag(cy), waag(y1), senk(x1, y0, cy), unten] {
+        l.kachel(strich, t / 2.0, farbe, deck);
+    }
+}
