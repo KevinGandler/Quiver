@@ -82,6 +82,8 @@ Uninstall it like any other program via **Windows Settings → Apps**.
 
 **Requirements:** Windows 10 or 11 (64-bit)
 
+Windows releases are signed through the SignPath Foundation (application pending): free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). See the [Code signing policy](CODE_SIGNING.md).
+
 ## FAQ
 
 **Windows shows "Windows protected your PC" when I start the installer. Is it safe?**
