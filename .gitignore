@@ -10,3 +10,6 @@ log.txt
 .idea/
 Thumbs.db
 desktop.ini
+
+# Kevins private Dock-Sicherung (Verknüpfungen, Config) — nicht veröffentlichen
+/sicherung/

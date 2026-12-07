@@ -124,4 +124,4 @@ Found a bug or have an idea? [Open an issue](https://github.com/KevinGandler/qui
 
 ## License
 
-[MIT](LICENSE) © Kevin Gandler
+[MIT](LICENSE) © Kevin Gandler · [Code signing policy](CODE_SIGNING.md)

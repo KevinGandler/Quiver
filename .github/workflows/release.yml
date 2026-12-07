@@ -1,0 +1,47 @@
+# Baut quiver.exe und QuiverSetup.exe auf GitHub (statt auf Kevins PC).
+#   - Tag "v…" pushen (z. B. git tag v0.20.3; git push --tags) → Release-Entwurf mit beiden EXEs
+#   - "Run workflow" im Reiter Actions → nur bauen, EXEs zum Herunterladen unter dem Lauf
+# Signieren über SignPath kommt dazu, sobald der Antrag angenommen ist.
+name: Release bauen
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write # für den Release-Entwurf
+
+jobs:
+  bauen:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Inno Setup installieren
+        run: choco install innosetup -y --no-progress
+
+      - name: quiver.exe und Installer bauen
+        run: .\setup-bauen.ps1
+
+      - name: Prüfsummen
+        run: |
+          Copy-Item target\release\quiver.exe, target\installer\QuiverSetup.exe -Destination .
+          Get-FileHash quiver.exe, QuiverSetup.exe -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content SHA256SUMS.txt
+          Get-Content SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quiver
+          path: |
+            quiver.exe
+            QuiverSetup.exe
+            SHA256SUMS.txt
+
+      - name: Release-Entwurf anlegen
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME quiver.exe QuiverSetup.exe SHA256SUMS.txt --draft --title "Quiver $($env:GITHUB_REF_NAME.TrimStart('v'))"
