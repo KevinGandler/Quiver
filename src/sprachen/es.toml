@@ -347,3 +347,7 @@
 "Bleibt die Maus kurz auf einer offenen App, erscheinen ihre Fenster als kleine Bilder" = "Deja el ratón sobre una app abierta para ver sus ventanas en miniatura"
 "Zuletzt geöffnete Dateien" = "Archivos recientes"
 "Rechtsklick auf eine App zeigt die Dateien, die du zuletzt damit geöffnet hast" = "Clic derecho en una app muestra los archivos que abriste con ella por última vez"
+"Mittelklick und Mausrad" = "Clic central y rueda"
+"Mittelklick öffnet ein neues Fenster, Mausrad blättert durch die Fenster, Umschalt+Klick startet als Administrator" = "El clic central abre una ventana nueva, la rueda recorre las ventanas, Mayús+clic ejecuta como administrador"
+"Hüpfen bei Benachrichtigung" = "Rebotar al recibir avisos"
+"Das Icon hüpft, wenn die App in der Taskleiste blinkt" = "El icono rebota cuando la app parpadea en la barra de tareas"

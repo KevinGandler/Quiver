@@ -373,6 +373,16 @@ impl EinstellungsApp {
                 tr("Rechtsklick auf eine App zeigt die Dateien, die du zuletzt damit geöffnet hast"),
                 &mut e.zuletzt_dateien,
             );
+            g.schalter(
+                tr("Mittelklick und Mausrad"),
+                tr("Mittelklick öffnet ein neues Fenster, Mausrad blättert durch die Fenster, Umschalt+Klick startet als Administrator"),
+                &mut e.maus_extras,
+            );
+            g.schalter(
+                tr("Hüpfen bei Benachrichtigung"),
+                tr("Das Icon hüpft, wenn die App in der Taskleiste blinkt"),
+                &mut e.aufmerksam,
+            );
         });
         b::gruppe(ui, tr("Anzeige"), |g| {
             g.schalter(

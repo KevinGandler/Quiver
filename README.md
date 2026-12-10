@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/KevinGandler/quiver/releases/latest"><b>⬇&nbsp; Download Quiver</b></a>
+  <a href="https://github.com/KevinGandler/quiver/releases/latest/download/QuiverSetup.exe"><b>⬇&nbsp; Download Quiver</b></a>
 </p>
 
 <p align="center">
@@ -72,7 +72,7 @@
 
 ## Installation
 
-1. Download **`QuiverSetup.exe`** from the [latest release](https://github.com/KevinGandler/quiver/releases/latest)
+1. Download **[QuiverSetup.exe](https://github.com/KevinGandler/quiver/releases/latest/download/QuiverSetup.exe)** (latest version)
 2. Run it — choose "just for me" (no admin rights needed) or "for all users", and where to install
 3. Drag your favorite apps onto the dock
 4. Right-click the tray icon → **Settings** to add more docks and change the look

@@ -171,6 +171,13 @@ pub(super) unsafe extern "system" fn steuer_ereignis(fenster: HWND, nachricht: u
             mit_zustand(nach_explorer_neustart);
             0
         }
+        // Shell-Meldung: ein Taskleisten-Knopf blinkt (HSHELL_FLASH) → App will Aufmerksamkeit
+        n if n != 0 && n == SHELLHOOK.with(|s| s.get()) => {
+            if w as u32 == 0x8006 {
+                aufmerksamkeit(l as HWND);
+            }
+            0
+        }
         _ => DefWindowProcW(fenster, nachricht, w, l),
     }
 }
@@ -258,6 +265,14 @@ pub(super) unsafe extern "system" fn dock_ereignis(fenster: HWND, nachricht: u32
             .unwrap_or(IDC_HAND);
             SetCursor(LoadCursorW(null_mut(), zeiger));
             1
+        }
+        WM_MBUTTONUP => {
+            mittelklick(fenster, l);
+            0
+        }
+        WM_MOUSEWHEEL => {
+            mausrad(fenster, ((w >> 16) & 0xFFFF) as u16 as i16);
+            0
         }
         _ => DefWindowProcW(fenster, nachricht, w, l),
     }

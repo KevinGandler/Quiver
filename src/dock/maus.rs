@@ -228,7 +228,8 @@ pub(super) fn dock_verschieben(fenster: HWND, l: LPARAM) -> bool {
 pub(super) enum NachLoslassen {
     Nichts,
     Starten(String),
-    Umschalten(Ziel, String), // läuft schon → Fenster nach vorne holen / minimieren (sonst starten)
+    Admin(String),                   // Umschalt+Klick
+    Umschalten(Ziel, String),        // läuft schon → Fenster nach vorne holen / minimieren (sonst starten)
     Stapel(String, Rechteck, Kante), // Ordner: Inhalt neben dem Icon (Bildschirm-Rechteck) zeigen
     Speichern,
 }
@@ -256,6 +257,7 @@ pub(super) unsafe fn maus_losgelassen(fenster: HWND, l: LPARAM) {
             // (Etwas großzügig prüfen: das Icon war ja eingedrückt, also kleiner.)
             let g = dock.groesse.wert;
             let bg_anfang = dock.bg.y;
+            let als_admin = dock.e.maus_extras && umschalt_gedrueckt();
             let Some(app) = dock.apps.get_mut(zieh.index) else { return NachLoslassen::Nichts };
             let Some(r) = app.rect.map(|r| r.vergroessert(g * 0.2)) else { return NachLoslassen::Nichts };
             if !app.eintrag.ist_trenner() && u >= r.x && u < r.x + r.b && w >= bg_anfang && w < r.y + r.h {
@@ -265,6 +267,11 @@ pub(super) unsafe fn maus_losgelassen(fenster: HWND, l: LPARAM) {
                     let icon = app.rect.unwrap_or(r);
                     let anker = Rechteck { x: icon.x, y: dock.bg.y, b: icon.b, h: dock.bg.h };
                     return NachLoslassen::Stapel(pfad, dock.achse().zu_bildschirm(anker), dock.kante);
+                }
+                // Umschalt+Klick: als Administrator starten
+                if als_admin {
+                    app.huepfen = Some(Instant::now());
+                    return NachLoslassen::Admin(pfad);
                 }
                 // Läuft schon? Dann (wie die Taskleiste) zum Fenster wechseln statt neu zu starten
                 if wechseln && app.laeuft {
@@ -348,6 +355,11 @@ pub(super) unsafe fn maus_losgelassen(fenster: HWND, l: LPARAM) {
                 fehlgeschlagen(&pfad);
             }
         }
+        Some(NachLoslassen::Admin(pfad)) => {
+            if !starte_mit(&pfad, None, true) {
+                fehlgeschlagen(&pfad);
+            }
+        }
         Some(NachLoslassen::Umschalten(ziel, pfad)) => {
             // Kein Fenster gefunden (z. B. nur im Infobereich)? Dann ganz normal starten.
             if !laufend::umschalten(&ziel) {
@@ -381,3 +393,56 @@ pub(super) unsafe fn maus_losgelassen(fenster: HWND, l: LPARAM) {
 }
 
 // ── Modernes Drag & Drop: wird von ablage.rs aufgerufen ──────────
+
+/// Ist Umschalt gedrückt?
+fn umschalt_gedrueckt() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
+    unsafe { GetKeyState(VK_SHIFT as i32) < 0 }
+}
+
+/// App unter der Maus, falls die Maus-Extras an sind: (Pfad, Ziel, läuft sie?)
+fn app_fuer_extras(fenster: HWND) -> Option<(String, Ziel, bool)> {
+    mit_dock(fenster, |dock| {
+        if !dock.e.maus_extras || dock.versteckt.wert > 0.5 {
+            return None;
+        }
+        let (x, y) = maus_jetzt();
+        let (u, w) = dock.achse().zu_dock(x, y);
+        let i = icon_unter(dock, u, w)?;
+        let app = &dock.apps[i];
+        if app.eintrag.ist_trenner() || Path::new(&app.eintrag.pfad).is_dir() {
+            return None;
+        }
+        Some((app.eintrag.pfad.clone(), app.ziel.clone(), app.laeuft))
+    })
+    .flatten()
+}
+
+/// Mittelklick auf ein Icon: neues Fenster bzw. noch eine Instanz starten
+pub(super) unsafe fn mittelklick(fenster: HWND, _l: LPARAM) {
+    let Some((pfad, _, _)) = app_fuer_extras(fenster) else { return };
+    mit_dock(fenster, |d| {
+        if let Some(app) = d.apps.iter_mut().find(|a| a.eintrag.pfad == pfad) {
+            app.huepfen = Some(Instant::now());
+        }
+        d.wecken();
+    });
+    starte_app(&pfad);
+}
+
+/// Mausrad über einer laufenden App: durch ihre Fenster blättern
+pub(super) unsafe fn mausrad(fenster: HWND, delta: i16) {
+    let Some((_, ziel, true)) = app_fuer_extras(fenster) else { return };
+    let liste = laufend::fenster_von(&ziel); // vorderstes zuerst
+    let Some(&erstes) = liste.first() else { return };
+    let vorne = GetForegroundWindow();
+    if !liste.contains(&vorne) {
+        laufend::nach_vorne(erstes); // App ist gar nicht vorne → erst mal ihr oberstes Fenster
+    } else if delta < 0 {
+        laufend::nach_vorne(*liste.last().unwrap_or(&erstes)); // runter: das hinterste nach vorne
+    } else if liste.len() > 1 {
+        // rauf: das vorderste ganz nach hinten, das nächste nach vorne
+        SetWindowPos(vorne, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        laufend::nach_vorne(liste[1]);
+    }
+}

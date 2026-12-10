@@ -347,3 +347,7 @@
 "Bleibt die Maus kurz auf einer offenen App, erscheinen ihre Fenster als kleine Bilder" = "Laissez la souris sur une app ouverte pour voir ses fenêtres en miniature"
 "Zuletzt geöffnete Dateien" = "Fichiers récents"
 "Rechtsklick auf eine App zeigt die Dateien, die du zuletzt damit geöffnet hast" = "Un clic droit sur une app affiche les derniers fichiers ouverts avec elle"
+"Mittelklick und Mausrad" = "Clic du milieu et molette"
+"Mittelklick öffnet ein neues Fenster, Mausrad blättert durch die Fenster, Umschalt+Klick startet als Administrator" = "Le clic du milieu ouvre une nouvelle fenêtre, la molette parcourt les fenêtres, Maj+clic lance en administrateur"
+"Hüpfen bei Benachrichtigung" = "Rebondir lors d'une notification"
+"Das Icon hüpft, wenn die App in der Taskleiste blinkt" = "L'icône rebondit quand l'app clignote dans la barre des tâches"

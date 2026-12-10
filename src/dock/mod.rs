@@ -132,6 +132,8 @@ struct DockApp {
     kachel: Feder,  // Deckkraft der Hover-Kachel
     versatz: Feder, // Verschiebung beim Umsortieren (gleitet zu 0)
     huepfen: Option<Instant>,
+    nochmal: u8,                      // so oft nach diesem Hüpfen noch einmal (Aufmerksamkeit)
+    aufmerksam_seit: Option<Instant>, // zuletzt wegen Aufmerksamkeit gehüpft
     wird_entfernt: bool,
     rect: Option<Rechteck>, // wo es zuletzt gemalt wurde (Dock-Koordinaten u/w)
 
@@ -162,6 +164,8 @@ impl DockApp {
             kachel: Feder::neu(0.0),
             versatz: Feder::neu(0.0),
             huepfen: None,
+            nochmal: 0,
+            aufmerksam_seit: None,
             wird_entfernt: false,
             rect: None,
             ziel: laufend::ziel_von(&eintrag_pfad),
@@ -346,6 +350,7 @@ struct Zustand {
 thread_local! {
     static ZUSTAND: RefCell<Option<Zustand>> = const { RefCell::new(None) };
     static STEUER: Cell<HWND> = const { Cell::new(null_mut()) };
+    static SHELLHOOK: Cell<u32> = const { Cell::new(0) }; // Nachrichten-Nummer der Shell-Meldungen
 }
 
 /// Kurzform: mit dem Gesamtzustand etwas machen.
@@ -474,6 +479,10 @@ pub fn starte() -> Result<(), String> {
         });
 
         STEUER.with(|s| s.set(steuer));
+        // Windows meldet uns, wenn ein Taskleisten-Knopf blinkt (App will Aufmerksamkeit)
+        if RegisterShellHookWindow(steuer) != 0 {
+            SHELLHOOK.with(|s| s.set(RegisterWindowMessageW(w!("SHELLHOOK"))));
+        }
         tipp::klasse_anmelden();
         crate::fensterbild::klasse_anmelden();
         dunkle_menues();
@@ -764,6 +773,27 @@ unsafe extern "system" fn fenster_ereignis_global(
     } else if objekt == 0 && kind == 0 {
         SetTimer(steuer, TIMER_LAUFEND, 300, None); // setzt den Timer jedes Mal neu
     }
+}
+
+/// Ein Fenster blinkt in der Taskleiste → die passende App im Dock hüpft (zweimal, höchstens alle 30 s)
+fn aufmerksamkeit(fenster: HWND) {
+    mit_zustand(|z| {
+        for dock in z.docks.iter_mut().filter(|d| d.e.aufmerksam) {
+            let mut geweckt = false;
+            for app in dock.apps.iter_mut() {
+                let frisch = app.aufmerksam_seit.is_some_and(|t| t.elapsed().as_secs() < 30);
+                if !frisch && !app.eintrag.ist_trenner() && laufend::fenster_gehoert_zu(&app.ziel, fenster) {
+                    app.huepfen = Some(Instant::now());
+                    app.nochmal = 1;
+                    app.aufmerksam_seit = Some(Instant::now());
+                    geweckt = true;
+                }
+            }
+            if geweckt {
+                dock.wecken();
+            }
+        }
+    });
 }
 
 /// In Kürze prüfen, welche Apps laufen (z. B. nachdem ein neues Icon dazugekommen ist)

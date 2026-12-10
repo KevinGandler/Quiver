@@ -100,6 +100,8 @@ pub struct Einstellungen {
     pub namen_zeigen: bool,     // Namensschild beim Drüberfahren
     pub fenster_vorschau: bool, // Vorschau der offenen Fenster beim Drüberfahren
     pub zuletzt_dateien: bool,  // zuletzt geöffnete Dateien im Rechtsklick-Menü
+    pub aufmerksam: bool,       // Icon hüpft, wenn die App Aufmerksamkeit will (Taskleiste blinkt)
+    pub maus_extras: bool,      // Mittelklick = neues Fenster, Mausrad = Fenster durchblättern, Umschalt+Klick = Admin
     pub hintergrund: [u8; 4],
     pub rand: [u8; 4],
     pub hover_farbe: [u8; 4],
@@ -121,6 +123,8 @@ impl Default for Einstellungen {
             namen_zeigen: true,
             fenster_vorschau: true,
             zuletzt_dateien: true,
+            aufmerksam: true,
+            maus_extras: true,
             hintergrund: [25, 25, 30, 190],
             rand: [255, 255, 255, 40],
             hover_farbe: [255, 255, 255, 35],

@@ -148,6 +148,11 @@ fn gehoert_zu(ziel: &Ziel, programm: &str) -> bool {
     }
 }
 
+/// Gehört dieses Fenster zur App mit diesem Ziel?
+pub fn fenster_gehoert_zu(ziel: &Ziel, fenster: HWND) -> bool {
+    unsafe { prozess_pfad(fenster) }.is_some_and(|pfad| fenster_passt(ziel, fenster, &pfad))
+}
+
 /// Die Hauptfenster einer App — das vorderste zuerst (so liefert Windows sie)
 pub fn fenster_von(ziel: &Ziel) -> Vec<HWND> {
     if matches!(ziel, Ziel::Steam(_) | Ziel::Unbekannt) {

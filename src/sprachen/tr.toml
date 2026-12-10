@@ -347,3 +347,7 @@
 "Bleibt die Maus kurz auf einer offenen App, erscheinen ihre Fenster als kleine Bilder" = "Fareyi açık bir uygulamanın üzerinde tutunca pencereleri küçük resim olarak görünür"
 "Zuletzt geöffnete Dateien" = "Son dosyalar"
 "Rechtsklick auf eine App zeigt die Dateien, die du zuletzt damit geöffnet hast" = "Bir uygulamaya sağ tıklayınca onunla en son açtığın dosyalar görünür"
+"Mittelklick und Mausrad" = "Orta tık ve kaydırma tekerleği"
+"Mittelklick öffnet ein neues Fenster, Mausrad blättert durch die Fenster, Umschalt+Klick startet als Administrator" = "Orta tık yeni pencere açar, tekerlek pencereler arasında geçiş yapar, Shift+tık yönetici olarak çalıştırır"
+"Hüpfen bei Benachrichtigung" = "Bildirimde zıpla"
+"Das Icon hüpft, wenn die App in der Taskleiste blinkt" = "Uygulama görev çubuğunda yanıp söndüğünde simge zıplar"

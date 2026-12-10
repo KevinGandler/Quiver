@@ -347,3 +347,7 @@
 "Bleibt die Maus kurz auf einer offenen App, erscheinen ihre Fenster als kleine Bilder" = "Задержите мышь на открытом приложении, чтобы увидеть миниатюры его окон"
 "Zuletzt geöffnete Dateien" = "Недавние файлы"
 "Rechtsklick auf eine App zeigt die Dateien, die du zuletzt damit geöffnet hast" = "Правый клик по приложению показывает файлы, которые ты недавно в нём открывал"
+"Mittelklick und Mausrad" = "Средняя кнопка и колесо"
+"Mittelklick öffnet ein neues Fenster, Mausrad blättert durch die Fenster, Umschalt+Klick startet als Administrator" = "Средняя кнопка открывает новое окно, колесо переключает окна, Shift+клик запускает от имени администратора"
+"Hüpfen bei Benachrichtigung" = "Подпрыгивать при уведомлении"
+"Das Icon hüpft, wenn die App in der Taskleiste blinkt" = "Значок подпрыгивает, когда приложение мигает на панели задач"

@@ -274,7 +274,9 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
         // Alle Animationen zusammen: Kommen/Gehen, Klicken, Starten (siehe effekte.rs)
         let start = app.huepfen.and_then(|s| effekte::starten(&an.starten, s.elapsed().as_secs_f32()));
         if start.is_none() {
-            app.huepfen = None;
+            // Aufmerksamkeit: noch einmal hüpfen
+            app.huepfen = (app.nochmal > 0).then(Instant::now);
+            app.nochmal = app.nochmal.saturating_sub(1);
         }
         let huepfer = app.stups.and_then(|s| effekte::hover_huepfer(&an.hover, s.elapsed().as_secs_f32()));
         if huepfer.is_none() {
