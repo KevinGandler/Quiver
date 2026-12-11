@@ -368,6 +368,15 @@ impl EinstellungsApp {
                 tr("Bleibt die Maus kurz auf einer offenen App, erscheinen ihre Fenster als kleine Bilder"),
                 &mut e.fenster_vorschau,
             );
+            if e.fenster_vorschau {
+                g.regler(
+                    tr("Vorschau nach"),
+                    tr("So lange muss die Maus auf der App bleiben"),
+                    &mut e.vorschau_ms,
+                    0..=2000,
+                    |v| format!("{v:.0} ms"),
+                );
+            }
             g.schalter(
                 tr("Zuletzt geöffnete Dateien"),
                 tr("Rechtsklick auf eine App zeigt die Dateien, die du zuletzt damit geöffnet hast"),
@@ -375,13 +384,18 @@ impl EinstellungsApp {
             );
             g.schalter(
                 tr("Mittelklick und Mausrad"),
-                tr("Mittelklick öffnet ein neues Fenster, Mausrad blättert durch die Fenster, Umschalt+Klick startet als Administrator"),
+                tr("Mittelklick öffnet ein neues Fenster, Mausrad und Pfeiltasten blättern durch die Fenster, Umschalt+Klick startet als Administrator"),
                 &mut e.maus_extras,
             );
             g.schalter(
                 tr("Hüpfen bei Benachrichtigung"),
                 tr("Das Icon hüpft, wenn die App in der Taskleiste blinkt"),
                 &mut e.aufmerksam,
+            );
+            g.schalter(
+                tr("Dock sperren"),
+                tr("Icons lassen sich nicht mehr verschieben, entfernen oder hinzufügen"),
+                &mut e.gesperrt,
             );
         });
         b::gruppe(ui, tr("Anzeige"), |g| {
@@ -397,6 +411,11 @@ impl EinstellungsApp {
                     &mut dock.einstellungen.fenster_zahl,
                 );
             }
+            g.schalter(
+                tr("Minimierte Apps abdunkeln"),
+                tr("Apps, deren Fenster alle minimiert sind, werden blasser"),
+                &mut dock.einstellungen.minimiert_dimmen,
+            );
             if let Some(neu) = g.auswahl(
                 tr("Ebene"),
                 tr("Nur Desktop = liegt hinter allen Fenstern"),
@@ -413,6 +432,23 @@ impl EinstellungsApp {
                 tr("Fährt in den Rand, wenn die Maus weg ist — Maus an den Rand holt es zurück"),
                 &mut dock.auto_ausblenden,
             );
+            if dock.auto_ausblenden {
+                let e = &mut dock.einstellungen;
+                g.regler(
+                    tr("Einblenden nach"),
+                    tr("So lange muss die Maus am Rand bleiben"),
+                    &mut e.einblenden_ms,
+                    0..=1500,
+                    |v| format!("{v:.0} ms"),
+                );
+                g.regler(
+                    tr("Ausblenden nach"),
+                    tr("So lange muss die Maus weg sein"),
+                    &mut e.ausblenden_ms,
+                    100..=5000,
+                    |v| format!("{v:.0} ms"),
+                );
+            }
         });
     }
 }

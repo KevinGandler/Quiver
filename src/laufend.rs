@@ -90,8 +90,30 @@ pub fn fenster_zahl(ziel: &Ziel, programme: &[(HWND, String)]) -> usize {
     match ziel {
         // Steam-Spiele erkennen wir nur am Spielstatus, nicht an Fenstern
         Ziel::Steam(nummer) => steam_laeuft(*nummer) as usize,
-        _ => programme.iter().filter(|(f, pfad)| fenster_passt(ziel, *f, pfad)).count(),
+        _ => passende_fenster(ziel, programme).len(),
     }
+}
+
+/// Sind alle Fenster der App minimiert? (keine Fenster = nein)
+pub fn alle_minimiert(ziel: &Ziel, programme: &[(HWND, String)]) -> bool {
+    let fenster = passende_fenster(ziel, programme);
+    !fenster.is_empty() && fenster.iter().all(|&f| unsafe { IsIconic(f) } != 0)
+}
+
+/// Die Fenster aus `liste`, die zur App gehören.
+/// App-Kennung: Chromium-Browser (Helium …) hängen sie nicht an jedes Fenster — darum zählen alle
+/// Fenster derselben EXE wie ein Fenster mit der Kennung.
+/// shortcut: Web-Apps (PWAs) desselben Browsers zählen dann mit, eigene Kennung pro Fenster wäre genauer.
+fn passende_fenster(ziel: &Ziel, liste: &[(HWND, String)]) -> Vec<HWND> {
+    let exes: Vec<&str> = match ziel {
+        Ziel::Aumid(_) => liste.iter().filter(|(f, p)| fenster_passt(ziel, *f, p)).map(|(_, p)| p.as_str()).collect(),
+        _ => Vec::new(),
+    };
+    liste
+        .iter()
+        .filter(|(f, p)| if exes.is_empty() { fenster_passt(ziel, *f, p) } else { exes.contains(&p.as_str()) })
+        .map(|(f, _)| *f)
+        .collect()
 }
 
 /// Läuft das Programm, auch ohne sichtbares Fenster (z. B. nur unten rechts im Infobereich wie
@@ -102,6 +124,14 @@ pub fn im_hintergrund(ziel: &Ziel, prozesse: &[String]) -> bool {
 
 /// Pfade aller laufenden Programme (klein geschrieben), mit und ohne Fenster
 pub fn laufende_prozesse() -> Vec<String> {
+    let mut pfade: Vec<String> = alle_prozesse().into_iter().map(|(_, pfad)| pfad).collect();
+    pfade.sort();
+    pfade.dedup();
+    pfade
+}
+
+/// Alle Prozesse, deren Pfad wir lesen dürfen: (Prozess-Nummer, Pfad klein)
+fn alle_prozesse() -> Vec<(u32, String)> {
     use windows_sys::Win32::System::ProcessStatus::K32EnumProcesses;
     let mut ids = vec![0u32; 4096];
     let mut bytes = 0u32;
@@ -109,10 +139,50 @@ pub fn laufende_prozesse() -> Vec<String> {
         return Vec::new();
     }
     ids.truncate(bytes as usize / 4);
-    let mut pfade: Vec<String> = ids.into_iter().filter_map(|id| unsafe { pfad_von_prozess(id) }).collect();
-    pfade.sort();
-    pfade.dedup();
-    pfade
+    ids.into_iter().filter_map(|id| unsafe { pfad_von_prozess(id) }.map(|p| (id, p))).collect()
+}
+
+/// Schließt alle Fenster der App, wie mit dem X (die App darf noch nachfragen, z. B. "Speichern?")
+pub fn alle_schliessen(ziel: &Ziel) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    for fenster in fenster_von(ziel) {
+        unsafe { PostMessageW(fenster, WM_CLOSE, 0, 0) };
+    }
+}
+
+/// Beendet die App sofort (auch wenn sie hängt). Nicht gespeicherte Daten gehen verloren!
+/// `false` = nichts gefunden, was wir beenden dürfen.
+pub fn beenden_erzwingen(ziel: &Ziel) -> bool {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcessId, TerminateProcess, PROCESS_TERMINATE};
+    let exes: Vec<String> = match ziel {
+        Ziel::Exe(pfad) => vec![pfad.clone()],
+        // Browser ohne eigene EXE im Dock: die EXE hinter ihren Fenstern
+        Ziel::Aumid(_) => fenster_von(ziel).into_iter().filter_map(|f| unsafe { prozess_pfad(f) }).collect(),
+        _ => Vec::new(),
+    };
+    let ids = zu_beenden(&exes, &alle_prozesse(), unsafe { GetCurrentProcessId() });
+    for &id in &ids {
+        unsafe {
+            let prozess = OpenProcess(PROCESS_TERMINATE, 0, id);
+            if !prozess.is_null() {
+                TerminateProcess(prozess, 1);
+                CloseHandle(prozess);
+            }
+        }
+    }
+    !ids.is_empty()
+}
+
+/// Welche Prozesse gehören zu diesen EXEs? Nie Quiver selbst und nie den Explorer (das wäre die
+/// ganze Taskleiste samt Desktop).
+fn zu_beenden(exes: &[String], prozesse: &[(u32, String)], eigene: u32) -> Vec<u32> {
+    prozesse
+        .iter()
+        .filter(|(id, pfad)| {
+            *id != eigene && !pfad.ends_with("\\explorer.exe") && exes.iter().any(|exe| exe_passt(exe, pfad))
+        })
+        .map(|(id, _)| *id)
+        .collect()
 }
 
 /// Gehört ein Fenster (mit dem Pfad seines Programms) zu diesem Ziel?
@@ -150,7 +220,7 @@ fn gehoert_zu(ziel: &Ziel, programm: &str) -> bool {
 
 /// Gehört dieses Fenster zur App mit diesem Ziel?
 pub fn fenster_gehoert_zu(ziel: &Ziel, fenster: HWND) -> bool {
-    unsafe { prozess_pfad(fenster) }.is_some_and(|pfad| fenster_passt(ziel, fenster, &pfad))
+    passende_fenster(ziel, &hauptfenster()).contains(&fenster)
 }
 
 /// Die Hauptfenster einer App — das vorderste zuerst (so liefert Windows sie)
@@ -158,7 +228,7 @@ pub fn fenster_von(ziel: &Ziel) -> Vec<HWND> {
     if matches!(ziel, Ziel::Steam(_) | Ziel::Unbekannt) {
         return Vec::new(); // da wissen wir nicht, welche EXE dahintersteckt
     }
-    hauptfenster().into_iter().filter(|(f, pfad)| fenster_passt(ziel, *f, pfad)).map(|(f, _)| f).collect()
+    passende_fenster(ziel, &hauptfenster())
 }
 
 /// Klick auf eine App, die schon läuft — wie bei der Taskleiste:
@@ -404,6 +474,21 @@ pub(crate) fn verknuepfung_aufloesen(pfad: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn beenden_trifft_nur_die_app() {
+        let discord = r"c:\users\k\appdata\local\discord\discord.exe".to_string();
+        let explorer = r"c:\windows\explorer.exe".to_string();
+        let prozesse = [
+            (1, discord.clone()),
+            (2, r"c:\users\k\appdata\local\discord\app-1.0\discord.exe".to_string()),
+            (3, r"c:\program files\quiver\quiver.exe".to_string()),
+            (4, explorer.clone()),
+        ];
+        assert_eq!(zu_beenden(&[discord], &prozesse, 3), vec![1, 2]);
+        assert!(zu_beenden(&[explorer], &prozesse, 3).is_empty());
+        assert!(zu_beenden(&[r"c:\program files\quiver\quiver.exe".into()], &prozesse, 3).is_empty());
+    }
 
     #[test]
     fn exe_in_versions_ordner() {

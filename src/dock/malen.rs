@@ -120,7 +120,17 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
         dock.weg_ab = None;
         0.0
     } else {
-        let maus_dran = maus_haelt_dock(dock, mu, mw);
+        let mut maus_dran = maus_haelt_dock(dock, mu, mw);
+        // Einblende-Verzögerung: Maus muss eine Weile am Rand bleiben, bis das Dock herauskommt
+        if maus_dran && dock.versteckt.wert > 0.5 {
+            let seit = *dock.am_rand_seit.get_or_insert(jetzt);
+            if seit.elapsed().as_millis() < dock.e.einblenden_ms as u128 {
+                maus_dran = false;
+                bewegt = true; // gleich nochmal nachsehen
+            }
+        } else {
+            dock.am_rand_seit = None;
+        }
         let beschaeftigt = dock.ablage.is_some()
             || dock.ziehen.is_some()
             || dock.verschieben.is_some()
@@ -131,7 +141,7 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
             0.0
         } else {
             let seit = *dock.weg_ab.get_or_insert(jetzt);
-            if seit.elapsed().as_secs_f32() >= WEG_NACH || dock.versteckt.wert > 0.5 {
+            if seit.elapsed().as_millis() >= dock.e.ausblenden_ms as u128 || dock.versteckt.wert > 0.5 {
                 1.0
             } else {
                 // Noch warten, dann wegfahren. Dafür NICHT dauernd neu malen — der ¼-Sekunden-
@@ -264,6 +274,7 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
     }
 
     // Icon-Rechtecke: an der Kante bündig, wachsen nach innen
+    let dimmen = dock.e.minimiert_dimmen;
     for (k, app) in dock.apps.iter_mut().enumerate() {
         if app.eintrag.ist_trenner() {
             // Trennlinie: so breit wie ihr Platz, so hoch wie ein Icon
@@ -282,9 +293,12 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
         if huepfer.is_none() {
             app.stups = None;
         }
-        let v = effekte::erscheinen(an, app.da.wert, app.wird_entfernt && !app.eintrag.ist_trenner())
+        let mut v = effekte::erscheinen(an, app.da.wert, app.wird_entfernt && !app.eintrag.ist_trenner())
             .mit(effekte::klick(&an.klick, app.druck.wert))
             .mit(start.unwrap_or_default());
+        if dimmen && app.minimiert {
+            v.deck *= 0.5; // alle Fenster minimiert → blasser
+        }
         app.aussehen = v;
         let groesse = g * app.zoom.wert * v.skala;
         app.rect = Some(Rechteck {
@@ -341,7 +355,7 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
 
     // ── Namensschild (Tooltip) und Fenster-Vorschau ────────
     let ruhig_auf = hover.filter(|_| {
-        (dock.e.namen_zeigen || dock.e.fenster_vorschau)
+        (dock.e.namen_zeigen || dock.e.fenster_vorschau || dock.vorschau_sofort)
             && dock.gedrueckt.is_none()
             && dock.verschieben.is_none()
             && !ziehen_aktiv
@@ -352,11 +366,19 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
         (None, _) => dock.hover_seit = None,
     }
     let gewartet = dock.hover_seit.map_or(0.0, |(_, seit)| seit.elapsed().as_secs_f32());
+    if dock.vorschau_pause.is_some() && dock.vorschau_pause != dock.hover_seit.map(|(k, _)| k) {
+        dock.vorschau_pause = None; // Maus war weg → Vorschau darf wieder
+    }
 
     // Fenster-Vorschau: nach kurzem Verweilen auf einer laufenden App (geht von selbst wieder zu)
     let vorschau_app = dock
         .hover_seit
-        .filter(|_| dock.e.fenster_vorschau && gewartet >= VORSCHAU_VERZOEGERUNG)
+        .filter(|(k, _)| {
+            dock.vorschau_sofort
+                || (dock.e.fenster_vorschau
+                    && gewartet >= dock.e.vorschau_ms as f32 / 1000.0
+                    && dock.vorschau_pause != Some(*k))
+        })
         .and_then(|(k, _)| dock.apps.get(k))
         .filter(|app| app.fenster > 0)
         .and_then(|app| app.rect.map(|r| (app, achse.zu_bildschirm(r))));
@@ -386,7 +408,9 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
                 t.verstecke();
             }
             // Noch am Warten auf eine Verzögerung? Dann weiter Bilder malen (danach nicht mehr).
-            if dock.hover_seit.is_some() && gewartet < VORSCHAU_VERZOEGERUNG.max(TIPP_VERZOEGERUNG) + 0.05 {
+            if dock.hover_seit.is_some()
+                && gewartet < (dock.e.vorschau_ms as f32 / 1000.0).max(TIPP_VERZOEGERUNG) + 0.05
+            {
                 bewegt = true;
             }
         }

@@ -63,6 +63,13 @@ fn main() {
         installation::deinstallieren();
         return;
     }
+    // "--datei-umbenennen <pfad>": Datei aus einem Ordner-Stapel umbenennen
+    if argumente.get(1).map(String::as_str) == Some("--datei-umbenennen") {
+        if let Some(pfad) = argumente.get(2) {
+            einstellungen::datei_umbenennen(pfad.clone());
+        }
+        return;
+    }
     // "--umbenennen <dock> <pfad>": kleiner Dialog zum Umbenennen einer App
     if argumente.get(1).map(String::as_str) == Some("--umbenennen") {
         if let (Some(dock), Some(pfad)) = (argumente.get(2).and_then(|d| d.parse().ok()), argumente.get(3)) {

@@ -17,16 +17,17 @@ use windows_sys::Win32::Graphics::Dwm::{
     DwmUpdateThumbnailProperties, DWM_THUMBNAIL_PROPERTIES, DWM_TNP_RECTDESTINATION, DWM_TNP_VISIBLE,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect, GetMonitorInfoW,
-    InvalidateRect, MonitorFromRect, SelectObject, SetBkMode, SetTextColor, ANTIALIASED_QUALITY, DT_END_ELLIPSIS,
-    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, TRANSPARENT,
+    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect, GetMonitorInfoW,
+    GetStockObject, InvalidateRect, MonitorFromRect, RoundRect, SelectObject, SetBkMode, SetTextColor,
+    ANTIALIASED_QUALITY, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, NULL_BRUSH, PAINTSTRUCT, PS_INSIDEFRAME, PS_SOLID, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetCursorPos, GetWindowTextW, KillTimer, LoadCursorW, RegisterClassW, SetTimer,
-    SetWindowPos, ShowWindow, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, GetCursorPos, GetWindowTextW, KillTimer, LoadCursorW, PostMessageW,
+    RegisterClassW, SetTimer, SetWindowPos, ShowWindow, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, SWP_NOACTIVATE,
+    SW_HIDE, SW_SHOWNOACTIVATE, WM_CLOSE, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT,
+    WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const HOECHSTENS: usize = 5; // mehr Fenster passen nicht sinnvoll nebeneinander
@@ -46,10 +47,30 @@ struct Vorschau {
     eintraege: Vec<Eintrag>,
     hover: Option<usize>,
     s: f32,
+    kante: Kante,
 }
 
 thread_local! {
     static VORSCHAU: RefCell<Option<Vorschau>> = const { RefCell::new(None) };
+    // Mit Pfeiltasten/Mausrad gewähltes Fenster + Rahmenfarbe (0x00BBGGRR)
+    static MARKIERT: std::cell::Cell<(HWND, u32)> = const { std::cell::Cell::new((null_mut(), 0)) };
+}
+
+/// Ein Fenster in der Vorschau mit einem Rahmen hervorheben (null = keins)
+pub fn markieren(quelle: HWND, farbe: (u8, u8, u8)) {
+    MARKIERT.with(|m| m.set((quelle, farbe.0 as u32 | (farbe.1 as u32) << 8 | (farbe.2 as u32) << 16)));
+    if let Some(f) = VORSCHAU.with(|v| v.borrow().as_ref().map(|v| v.fenster)) {
+        unsafe { InvalidateRect(f, null(), 1) };
+    }
+}
+
+/// Die Fenster in der Reihenfolge der Bilder — falls die Vorschau gerade diese App zeigt
+pub fn quellen_fuer(schluessel: &str) -> Option<Vec<HWND>> {
+    VORSCHAU.with(|v| {
+        let v = v.borrow();
+        let v = v.as_ref().filter(|v| v.schluessel == schluessel)?;
+        Some(v.eintraege.iter().map(|e| e.quelle).collect())
+    })
 }
 
 /// Fensterklasse einmalig anmelden
@@ -162,7 +183,7 @@ pub fn zeigen(schluessel: &str, quellen: &[HWND], anker: Rechteck, kante: Kante,
     }
     VORSCHAU.with(|v| {
         *v.borrow_mut() =
-            Some(Vorschau { fenster, schluessel: schluessel.to_string(), anker, eintraege, hover: None, s })
+            Some(Vorschau { fenster, schluessel: schluessel.to_string(), anker, eintraege, hover: None, s, kante })
     });
     // Das erste Malen kam evtl. schon während ShowWindow — da gab es noch nichts zu malen
     unsafe { InvalidateRect(fenster, null(), 1) };
@@ -230,6 +251,22 @@ unsafe extern "system" fn ereignis(fenster: HWND, nachricht: u32, w: WPARAM, l: 
             }
             0
         }
+        // Mittelklick auf ein Bild: dieses Fenster schließen, die übrigen bleiben in der Vorschau
+        WM_MBUTTONUP => {
+            let (x, y) = ((l & 0xFFFF) as i16 as i32, ((l >> 16) & 0xFFFF) as i16 as i32);
+            let neu = VORSCHAU.with(|v| {
+                let v = v.borrow();
+                let v = v.as_ref()?;
+                let weg = v.eintraege.iter().find(|e| innen(&e.platz, x, y))?.quelle;
+                let rest: Vec<HWND> = v.eintraege.iter().map(|e| e.quelle).filter(|&q| q != weg).collect();
+                Some((weg, rest, v.schluessel.clone(), v.anker, v.kante, v.s))
+            });
+            if let Some((weg, rest, schluessel, anker, kante, s)) = neu {
+                unsafe { PostMessageW(weg, WM_CLOSE, 0, 0) };
+                zeigen(&schluessel, &rest, anker, kante, s);
+            }
+            0
+        }
         WM_TIMER => {
             // Maus weder auf der Vorschau noch auf dem Icon (mit etwas Spielraum dazwischen)? → zu
             let mut maus = POINT { x: 0, y: 0 };
@@ -274,6 +311,23 @@ unsafe fn malen(fenster: HWND) {
                 let kachel = CreateSolidBrush(farbe(52, 54, 64));
                 FillRect(dc, &e.platz, kachel);
                 DeleteObject(kachel);
+            }
+            // Gewähltes Fenster (Pfeiltasten/Mausrad): runder Rahmen in der Akzentfarbe — UM den Eintrag
+            // herum (im Rand zwischen den Einträgen). Innen würde ihn das Vorschaubild verdecken,
+            // denn das malt Windows über alles, was wir malen.
+            let (markiert, rahmen_farbe) = MARKIERT.with(|m| m.get());
+            if let Some(e) = v.eintraege.iter().find(|e| !markiert.is_null() && e.quelle == markiert) {
+                let d = (2.5 * v.s).round().max(2.0) as i32;
+                let luft = (5.0 * v.s).round() as i32; // Abstand außen um den Eintrag, Rahmen liegt darin
+                let stift = CreatePen(PS_SOLID as i32 | PS_INSIDEFRAME as i32, d, rahmen_farbe);
+                let alter_stift = SelectObject(dc, stift);
+                let alter_pinsel = SelectObject(dc, GetStockObject(NULL_BRUSH));
+                let p = e.platz;
+                let rund = (10.0 * v.s).round() as i32;
+                RoundRect(dc, p.left - luft, p.top - luft, p.right + luft, p.bottom + luft, rund, rund);
+                SelectObject(dc, alter_pinsel);
+                SelectObject(dc, alter_stift);
+                DeleteObject(stift);
             }
             let schrift = CreateFontW(
                 -(12.5 * v.s).round() as i32,

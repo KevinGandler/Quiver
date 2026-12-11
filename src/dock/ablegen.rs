@@ -29,13 +29,20 @@ pub fn ablage_ueber(fenster: HWND, x: i32, y: i32, erlaubt: u32) -> u32 {
 
         // Unter dem Zeiger liegt eine App? (Lücke rausrechnen, sonst trifft man daneben)
         let loeschbar = dock.ablage.as_ref().is_some_and(|a| a.loeschbar);
+        let gesperrt = dock.e.gesperrt;
         let ziel = icon_unter(dock, u, w).filter(|&k| {
             let app = &dock.apps[k];
             if app.eintrag.ist_papierkorb() {
                 return loeschbar;
             }
+            // Ordner-Icon: echte Dateien hineinlegen (verschieben/kopieren)
+            if Path::new(&app.eintrag.pfad).is_dir() {
+                return loeschbar;
+            }
             !app.eintrag.ist_trenner() && kann_dateien_oeffnen(&app.eintrag.pfad)
         });
+        let in_ordner =
+            ziel.filter(|&k| Path::new(&dock.apps[k].eintrag.pfad).is_dir()).map(|k| dock.apps[k].eintrag.pfad.clone());
         let auf_papierkorb = ziel.is_some_and(|k| dock.apps[k].eintrag.ist_papierkorb());
         let ist_quelle = WINDOWS_ZIEHEN.with(|w| w.borrow().as_ref().is_some_and(|w| w.quelle == fenster));
         let ablage = dock.ablage.as_mut()?;
@@ -61,8 +68,10 @@ pub fn ablage_ueber(fenster: HWND, x: i32, y: i32, erlaubt: u32) -> u32 {
         let (stelle, oeffnen) = match ziel {
             // Auf den Papierkorb → löschen (auch Programme/Verknüpfungen: wer sie draufzieht, will das)
             Some(k) if auf_papierkorb => (None, Some(k)),
+            // Auf ein Ordner-Icon → hineinlegen, auch Verknüpfungen/Programme (zum Hinzufügen zwischen die Icons ziehen)
+            Some(k) if in_ordner.is_some() => (None, Some(k)),
             Some(k) if !ablage.nur_programme => (None, Some(k)),
-            _ if voll => (None, None),
+            _ if voll || gesperrt => (None, None),
             _ => (Some(einfuege_stelle(dock, u, mitte_u)), None),
         };
         let ablage = dock.ablage.as_mut()?;
@@ -71,7 +80,16 @@ pub fn ablage_ueber(fenster: HWND, x: i32, y: i32, erlaubt: u32) -> u32 {
             ablage.oeffnen = oeffnen;
             dock.wecken();
         }
-        Some(if auf_papierkorb {
+        Some(if let Some(ordner) = in_ordner.filter(|_| oeffnen.is_some()) {
+            // Wie im Explorer: gleiches Laufwerk = verschieben, anderes = kopieren
+            let quelle =
+                dock.ablage.as_ref().and_then(|a| a.gezogen.first()).map(|g| g.pfad.clone()).unwrap_or_default();
+            if gleiches_laufwerk(&quelle, &ordner) && erlaubt & ablage::EFFEKT_VERSCHIEBEN != 0 {
+                ablage::EFFEKT_VERSCHIEBEN
+            } else {
+                erlaubt & ablage::EFFEKT_KOPIEREN
+            }
+        } else if auf_papierkorb {
             // Mauszeiger "Verschieben" — wie beim echten Papierkorb
             if erlaubt & ablage::EFFEKT_VERSCHIEBEN != 0 {
                 ablage::EFFEKT_VERSCHIEBEN
@@ -159,6 +177,9 @@ pub fn ablage_fallen(fenster: HWND, x: i32, y: i32, erlaubt: u32) -> u32 {
             if app.eintrag.ist_papierkorb() {
                 return Some(Ablage2::Loeschen(dateien));
             }
+            if Path::new(&app.eintrag.pfad).is_dir() {
+                return Some(Ablage2::InOrdner { ordner: app.eintrag.pfad.clone(), dateien });
+            }
             app.huepfen = Some(Instant::now());
             return Some(Ablage2::Oeffnen { app: app.eintrag.pfad.clone(), dateien });
         }
@@ -211,15 +232,37 @@ pub fn ablage_fallen(fenster: HWND, x: i32, y: i32, erlaubt: u32) -> u32 {
             // Explorer die Dateien danach selbst (endgültig!) löschen — das machen wir ja schon.
             return ablage::EFFEKT_KEINER;
         }
+        Some(Ablage2::InOrdner { ordner, dateien }) => {
+            let verschieben = dateien.first().is_some_and(|d| gleiches_laufwerk(d, &ordner));
+            papierkorb::in_ordner(dateien, ordner, verschieben);
+            return ablage::EFFEKT_KEINER; // wir erledigen es selbst (wie beim Papierkorb)
+        }
         None => {}
     }
     effekt
 }
 
+/// Liegen beide Pfade auf demselben Laufwerk? ("C:\a" und "c:\b" → ja)
+fn gleiches_laufwerk(a: &str, b: &str) -> bool {
+    let laufwerk = |p: &str| p.get(..2).map(|l| l.to_ascii_lowercase()).filter(|l| l.ends_with(':'));
+    laufwerk(a).is_some() && laufwerk(a) == laufwerk(b)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn laufwerk_vergleich() {
+        assert!(super::gleiches_laufwerk(r"C:\Users\a.txt", r"c:\Ziel"));
+        assert!(!super::gleiches_laufwerk(r"C:\a.txt", r"D:\Ziel"));
+        assert!(!super::gleiches_laufwerk(r"\\server\a.txt", r"\\server\b"));
+    }
+}
+
 /// Ergebnis beim Fallenlassen (wird erst nach dem Zustand ausgeführt)
 pub(super) enum Ablage2 {
     Oeffnen { app: String, dateien: Vec<String> },
-    Loeschen(Vec<String>), // auf den Papierkorb gezogen
+    Loeschen(Vec<String>),                             // auf den Papierkorb gezogen
+    InOrdner { ordner: String, dateien: Vec<String> }, // auf ein Ordner-Icon gezogen
 }
 
 /// Was mit abgelegten Dateien passieren soll (alte Methode, falls Drag & Drop nicht angemeldet werden konnte)

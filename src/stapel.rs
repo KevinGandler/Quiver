@@ -34,6 +34,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const MAX_EINTRAEGE: usize = 25;
 const TIMER_EINBLENDEN: usize = 1;
 
+/// Was im Stapel gewählt wurde
+pub enum Wahl {
+    Oeffnen(PathBuf), // Linksklick (oder "Im Explorer öffnen")
+    Menue(PathBuf),   // Rechtsklick auf eine Datei → Kontextmenü
+}
+
 /// Ein Eintrag im Raster
 struct Zelle {
     pfad: PathBuf,
@@ -59,7 +65,8 @@ struct Stapel {
     schrift: Farbe,
     hover: Option<usize>, // Zelle; usize::MAX = Fußzeile
     deck: f32,
-    ergebnis: Option<Option<PathBuf>>,
+    ergebnis: Option<Option<Wahl>>,
+    menue_offen: bool, // Datei-Menü ist gerade offen
     dc: HDC,
     bild: HBITMAP,
     altes: HGDIOBJ,
@@ -139,7 +146,15 @@ fn kurzer_text(text: &str, groesse: f32, gewicht: i32, max_breite: i32) -> TextM
 }
 
 /// Stapel neben dem Icon `anker` (Bildschirm-Koordinaten) zeigen und auf einen Klick warten.
-pub fn zeigen(stil: &Stil, anker: Rechteck, kante: Kante, ordner: &str) -> Option<PathBuf> {
+/// `menue`: Rechtsklick auf eine Datei — zeigt das Datei-Menü, während der Stapel offen bleibt.
+/// Gibt `true` zurück, wenn abgebrochen wurde (Stapel bleibt dann offen).
+pub fn zeigen(
+    stil: &Stil,
+    anker: Rechteck,
+    kante: Kante,
+    ordner: &str,
+    menue: &mut dyn FnMut(&str) -> bool,
+) -> Option<Wahl> {
     let ordner = PathBuf::from(ordner);
     let s = lage::skalierung();
     let (eintraege, gesamt) = inhalt(&ordner);
@@ -279,6 +294,7 @@ pub fn zeigen(stil: &Stil, anker: Rechteck, kante: Kante, ordner: &str) -> Optio
                 hover: None,
                 deck: 0.0,
                 ergebnis: None,
+                menue_offen: false,
                 dc,
                 bild,
                 altes,
@@ -295,6 +311,24 @@ pub fn zeigen(stil: &Stil, anker: Rechteck, kante: Kante, ordner: &str) -> Optio
         // Warten, bis etwas gewählt wurde
         let mut nachricht: MSG = std::mem::zeroed();
         loop {
+            // Rechtsklick auf eine Datei: Menü zeigen, der Stapel bleibt dahinter sichtbar
+            if let Some(Some(Some(Some(Wahl::Menue(pfad))))) =
+                mit_stapel(|m| matches!(m.ergebnis, Some(Some(Wahl::Menue(_)))).then(|| m.ergebnis.take()))
+            {
+                mit_stapel(|m| m.menue_offen = true);
+                let abgebrochen = menue(&pfad.to_string_lossy());
+                mit_stapel(|m| {
+                    m.menue_offen = false;
+                    if !abgebrochen {
+                        m.ergebnis = Some(None); // Aktion gewählt → Stapel zu
+                    }
+                });
+                if abgebrochen {
+                    SetForegroundWindow(fenster);
+                    SetCapture(fenster);
+                }
+                continue;
+            }
             if mit_stapel(|m| m.ergebnis.is_some()).unwrap_or(true) {
                 break;
             }
@@ -426,8 +460,13 @@ unsafe extern "system" fn stapel_ereignis(fenster: HWND, nachricht: u32, w: WPAR
         GetCursorPos(&mut p);
         mit_stapel(|m| (p.x - m.ziel.0, p.y - m.ziel.1)).unwrap_or((-1, -1))
     };
-    let schliessen = |ergebnis: Option<PathBuf>| {
-        mit_stapel(|m| m.ergebnis = Some(ergebnis));
+    // Während das Datei-Menü offen ist, verliert der Stapel Fokus und Maus — das schließt ihn nicht
+    let schliessen = |ergebnis: Option<Wahl>| {
+        mit_stapel(|m| {
+            if !m.menue_offen {
+                m.ergebnis = Some(ergebnis);
+            }
+        });
     };
 
     match nachricht {
@@ -449,7 +488,18 @@ unsafe extern "system" fn stapel_ereignis(fenster: HWND, nachricht: u32, w: WPAR
             })
             .flatten();
             if let Some(pfad) = gewaehlt {
-                schliessen(Some(pfad));
+                schliessen(Some(Wahl::Oeffnen(pfad)));
+            }
+            0
+        }
+        // Rechtsklick auf eine Datei → Kontextmenü (Löschen, Umbenennen, Eigenschaften …)
+        WM_RBUTTONUP => {
+            let (x, y) = maus();
+            let gewaehlt =
+                mit_stapel(|m| treffer(m, x, y).filter(|&i| i != usize::MAX).map(|i| m.zellen[i].pfad.clone()))
+                    .flatten();
+            if let Some(pfad) = gewaehlt {
+                schliessen(Some(Wahl::Menue(pfad)));
             }
             0
         }

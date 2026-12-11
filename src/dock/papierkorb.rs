@@ -112,6 +112,30 @@ pub(super) fn loeschen(dateien: Vec<String>) {
     });
 }
 
+/// Dateien in einen Ordner verschieben oder kopieren (Ordner-Icon im Dock als Ablage). Windows
+/// zeigt dabei seinen Fortschritt und fragt selbst bei gleichnamigen Dateien; rückgängig machbar.
+pub(super) fn in_ordner(dateien: Vec<String>, ordner: String, verschieben: bool) {
+    use windows_sys::Win32::UI::Shell::{FO_COPY, FO_MOVE};
+    std::thread::spawn(move || unsafe {
+        use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+        CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
+        let mut von: Vec<u16> = Vec::new();
+        for datei in &dateien {
+            von.extend(datei.encode_utf16());
+            von.push(0);
+        }
+        von.push(0);
+        let nach: Vec<u16> = ordner.encode_utf16().chain([0, 0]).collect();
+        let mut auftrag: SHFILEOPSTRUCTW = std::mem::zeroed();
+        auftrag.wFunc = if verschieben { FO_MOVE } else { FO_COPY };
+        auftrag.pFrom = von.as_ptr();
+        auftrag.pTo = nach.as_ptr();
+        auftrag.fFlags = FOF_ALLOWUNDO as u16;
+        SHFileOperationW(&mut auftrag);
+        CoUninitialize();
+    });
+}
+
 /// Papierkorb leeren. Windows fragt vorher selbst nach ("Möchten Sie alle Elemente endgültig
 /// löschen?") — das ist gewollt, denn das lässt sich nicht rückgängig machen.
 pub(super) fn leeren(besitzer: HWND) {

@@ -35,6 +35,7 @@ pub(super) unsafe fn maus_bewegt(fenster: HWND, l: LPARAM) {
         return;
     }
     maus_bewegt_im_dock(fenster, l);
+    pfeile_pruefen(fenster);
 
     // Icon aus ALLEN Docks rausgezogen? Dann übernimmt das Windows-Drag & Drop
     // (→ Desktop, Explorer-Ordner, ...). Trennlinien sind keine Dateien → die nicht.
@@ -119,7 +120,8 @@ pub(super) unsafe fn maus_bewegt_im_dock(fenster: HWND, l: LPARAM) {
         let platz = dock.ziehen.as_ref().map(|z| ziel_platz(dock, u, dock.lage_u.wert, z.index));
 
         if let Some(z) = dock.ziehen.as_mut() {
-            if !z.aktiv && ((x - z.start.0).abs() > 6.0 || (y - z.start.1).abs() > 6.0) {
+            // Gesperrt: Icons bleiben, wo sie sind (Klicken geht weiter)
+            if !z.aktiv && !dock.e.gesperrt && ((x - z.start.0).abs() > 6.0 || (y - z.start.1).abs() > 6.0) {
                 z.aktiv = true;
                 dock.gedrueckt = None;
             }
@@ -376,8 +378,10 @@ pub(super) unsafe fn maus_losgelassen(fenster: HWND, l: LPARAM) {
         }
         Some(NachLoslassen::Stapel(ordner, anker, kante)) => {
             let stil = stil_fuer(Some(fenster));
-            if let Some(gewaehlt) = crate::stapel::zeigen(&stil, anker, kante, &ordner) {
-                let _ = starte_app(&gewaehlt.to_string_lossy());
+            if let Some(crate::stapel::Wahl::Oeffnen(pfad)) =
+                crate::stapel::zeigen(&stil, anker, kante, &ordner, &mut |pfad| datei_menue(&stil, pfad))
+            {
+                let _ = starte_app(&pfad.to_string_lossy());
             }
             // Maus ist jetzt woanders → Dock aufwecken (Zoom zurück, ggf. ausblenden)
             mit_dock(fenster, |d| {
@@ -430,19 +434,182 @@ pub(super) unsafe fn mittelklick(fenster: HWND, _l: LPARAM) {
     starte_app(&pfad);
 }
 
-/// Mausrad über einer laufenden App: durch ihre Fenster blättern
+thread_local! {
+    static RAD_REST: Cell<i32> = const { Cell::new(0) }; // angesammelte Rad-Bewegung (Feinscroll-Mäuse)
+    // Wo wir beim Blättern gerade sind: (welches Fenster, wann zuletzt)
+    static RAD_STAND: Cell<Option<(HWND, Instant)>> = const { Cell::new(None) };
+}
+
+/// Mausrad über einer laufenden App: durch ihre Fenster blättern (eine Rast = ein Fenster weiter)
 pub(super) unsafe fn mausrad(fenster: HWND, delta: i16) {
-    let Some((_, ziel, true)) = app_fuer_extras(fenster) else { return };
-    let liste = laufend::fenster_von(&ziel); // vorderstes zuerst
-    let Some(&erstes) = liste.first() else { return };
-    let vorne = GetForegroundWindow();
-    if !liste.contains(&vorne) {
-        laufend::nach_vorne(erstes); // App ist gar nicht vorne → erst mal ihr oberstes Fenster
-    } else if delta < 0 {
-        laufend::nach_vorne(*liste.last().unwrap_or(&erstes)); // runter: das hinterste nach vorne
-    } else if liste.len() > 1 {
-        // rauf: das vorderste ganz nach hinten, das nächste nach vorne
-        SetWindowPos(vorne, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        laufend::nach_vorne(liste[1]);
+    let Some((pfad, ziel, true)) = app_fuer_extras(fenster) else {
+        RAD_REST.with(|r| r.set(0));
+        return;
+    };
+    // Mäuse mit Feinscroll schicken viele kleine Schritte — erst ab einer ganzen Rast (120) blättern
+    let summe = RAD_REST.with(|r| r.get()) + delta as i32;
+    RAD_REST.with(|r| r.set(summe % 120));
+    let schritte = summe / 120;
+    if schritte != 0 {
+        waehlen(fenster, &pfad, &ziel, schritte);
     }
+}
+
+/// Fenster-Wahl mit Pfeiltasten/Mausrad: welche App, ihre Fenster (Reihenfolge der Vorschau), welches
+struct Wahl {
+    pfad: String,
+    liste: Vec<HWND>,
+    index: usize,
+}
+
+thread_local! {
+    static WAHL: RefCell<Option<Wahl>> = const { RefCell::new(None) };
+}
+
+/// Ein Schritt der Fenster-Wahl: Rahmen in der Vorschau weiterschieben (der erste Schritt setzt ihn
+/// aufs aktive Fenster). 0,65 s ohne weiteren Schritt → das gewählte Fenster kommt nach vorne.
+/// `schritte` > 0 = zurück, < 0 = weiter
+unsafe fn waehlen(fenster: HWND, pfad: &str, ziel: &Ziel, schritte: i32) {
+    let index = WAHL.with(|w| {
+        let mut w = w.borrow_mut();
+        match w.as_mut().filter(|w| w.pfad == pfad) {
+            Some(w) => {
+                w.index = (w.index as i32 - schritte).rem_euclid(w.liste.len() as i32) as usize;
+                Some(w.liste[w.index])
+            }
+            None => {
+                // Gleiche Reihenfolge wie die Bilder in der Vorschau
+                let liste = crate::fensterbild::quellen_fuer(pfad).unwrap_or_else(|| {
+                    let mut l = laufend::fenster_von(ziel);
+                    l.truncate(5);
+                    l
+                });
+                let index = liste.iter().position(|&f| f == GetForegroundWindow()).unwrap_or(0);
+                let gewaehlt = liste.get(index).copied();
+                *w = gewaehlt.map(|_| Wahl { pfad: pfad.to_string(), liste, index });
+                gewaehlt
+            }
+        }
+    });
+    let Some(gewaehlt) = index else { return };
+    let akzent = mit_dock(fenster, |d| {
+        d.vorschau_sofort = true;
+        d.wecken();
+        let a = Stil::von(&d.e).akzent;
+        (a.r, a.g, a.b)
+    })
+    .unwrap_or((120, 140, 255));
+    crate::fensterbild::markieren(gewaehlt, akzent);
+    SetTimer(fenster, TIMER_WAHL, 650, None); // jeder Schritt startet die Wartezeit neu
+}
+
+/// Wartezeit vorbei → gewähltes Fenster nach vorne, Vorschau zu
+pub(super) unsafe fn wahl_fertig(fenster: HWND) {
+    let wahl = wahl_beenden(fenster);
+    if let Some(w) = wahl {
+        laufend::nach_vorne(w.liste[w.index]);
+        crate::fensterbild::schliessen();
+        mit_dock(fenster, |d| d.vorschau_pause = d.hover_seit.map(|(k, _)| k));
+    }
+}
+
+/// Wahl beenden ohne etwas zu öffnen (Maus ist weg)
+unsafe fn wahl_beenden(fenster: HWND) -> Option<Wahl> {
+    let wahl = WAHL.with(|w| w.borrow_mut().take())?;
+    KillTimer(fenster, TIMER_WAHL);
+    crate::fensterbild::markieren(null_mut(), (0, 0, 0));
+    mit_dock(fenster, |d| d.vorschau_sofort = false);
+    Some(wahl)
+}
+
+/// Kontextmenü für eine Datei im Ordner-Stapel. `true` = abgebrochen (Stapel wieder öffnen).
+fn datei_menue(stil: &Stil, pfad: &str) -> bool {
+    use windows_sys::Win32::UI::Shell::{SHObjectProperties, SHOP_FILEPATH};
+    const OEFFNEN: usize = 1;
+    const ADMIN: usize = 2;
+    const ORT: usize = 3;
+    const UMBENENNEN: usize = 4;
+    const LOESCHEN: usize = 5;
+    const EIGENSCHAFTEN: usize = 6;
+    let mut eintraege = vec![(OEFFNEN, crate::sprache::tr("Öffnen").to_string())];
+    let klein = pfad.to_lowercase();
+    if [".exe", ".lnk", ".bat", ".cmd", ".msi"].iter().any(|e| klein.ends_with(e)) {
+        eintraege.push((ADMIN, crate::sprache::tr("Als Administrator starten").into()));
+    }
+    eintraege.push((ORT, crate::sprache::tr("Dateispeicherort öffnen").into()));
+    eintraege.push((0, String::new()));
+    eintraege.push((UMBENENNEN, crate::sprache::tr("Umbenennen …").into()));
+    eintraege.push((LOESCHEN, crate::sprache::tr("In den Papierkorb").into()));
+    eintraege.push((0, String::new()));
+    eintraege.push((EIGENSCHAFTEN, crate::sprache::tr("Eigenschaften").into()));
+    match crate::menue::zeigen(stil, &eintraege) {
+        OEFFNEN => {
+            let _ = starte_app(pfad);
+        }
+        ADMIN => {
+            starte_mit(pfad, None, true);
+        }
+        ORT => speicherort_oeffnen(pfad),
+        UMBENENNEN => {
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = std::process::Command::new(exe).args(["--datei-umbenennen", pfad]).spawn();
+            }
+        }
+        LOESCHEN => papierkorb::loeschen(vec![pfad.to_string()]),
+        EIGENSCHAFTEN => unsafe {
+            let breit: Vec<u16> = pfad.encode_utf16().chain([0]).collect();
+            SHObjectProperties(null_mut(), SHOP_FILEPATH as u32, breit.as_ptr(), null());
+        },
+        _ => return true,
+    }
+    false
+}
+
+/// Pfeiltasten (←↑ zurück, →↓ weiter) blättern durch die Fenster — nur solange die Maus auf einer
+/// laufenden App liegt. Nur dann fangen wir die Tasten ab, sonst gehören sie wieder allen.
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_LEFT, VK_RIGHT, VK_UP};
+const PFEILE: [(i32, u16); 4] = [(0x7101, VK_LEFT), (0x7102, VK_UP), (0x7103, VK_RIGHT), (0x7104, VK_DOWN)];
+
+pub(super) unsafe fn pfeile_pruefen(fenster: HWND) {
+    let an = app_fuer_extras(fenster).is_some_and(|(_, _, laeuft)| laeuft);
+    let war = mit_dock(fenster, |d| std::mem::replace(&mut d.pfeile_an, an)).unwrap_or(false);
+    if !an {
+        wahl_beenden(fenster); // Maus weg → Fenster-Wahl abbrechen
+    }
+    if an != war {
+        for (id, taste) in PFEILE {
+            if an {
+                RegisterHotKey(fenster, id, 0, taste as u32);
+            } else {
+                UnregisterHotKey(fenster, id);
+            }
+        }
+    }
+}
+
+/// Eine abgefangene Pfeiltaste. `true` = war eine von uns.
+pub(super) unsafe fn pfeil(fenster: HWND, id: i32) -> bool {
+    let Some(&(_, taste)) = PFEILE.iter().find(|(i, _)| *i == id) else { return false };
+    match app_fuer_extras(fenster) {
+        Some((pfad, ziel, true)) => {
+            waehlen(fenster, &pfad, &ziel, if taste == VK_LEFT || taste == VK_UP { 1 } else { -1 })
+        }
+        // Maus ist doch nicht mehr drauf (Verlassen verpasst) → freigeben und die Taste normal weitergeben
+        _ => {
+            pfeile_pruefen(fenster);
+            taste_senden(taste);
+        }
+    }
+    true
+}
+
+unsafe fn taste_senden(taste: u16) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_KEYBOARD, KEYEVENTF_KEYUP};
+    let mut eingaben: [INPUT; 2] = std::mem::zeroed();
+    for (k, e) in eingaben.iter_mut().enumerate() {
+        e.r#type = INPUT_KEYBOARD;
+        e.Anonymous.ki.wVk = taste;
+        e.Anonymous.ki.dwFlags = if k == 1 { KEYEVENTF_KEYUP } else { 0 };
+    }
+    SendInput(2, eingaben.as_ptr(), std::mem::size_of::<INPUT>() as i32);
 }

@@ -79,7 +79,6 @@ pub(crate) const PLATZHALTER_FARBE: Farbe = Farbe { r: 120, g: 120, b: 130, a: 2
 const RAUSZIEH_ABSTAND: f32 = 40.0; // So weit aus dem Dock ziehen = Icon entfernen
 pub(crate) const TRENNER_BREITE: f32 = 0.4; // Platz für eine Trennlinie (Anteil der Icon-Größe)
 const AUSLOESER: f32 = 3.0; // Automatisch ausblenden: so dick ist der unsichtbare Streifen am Rand
-const WEG_NACH: f32 = 0.5; // ... und nach so vielen Sekunden ohne Maus fährt das Dock weg
 
 /// Eigene Nachricht vom Einstellungsfenster: "Config hat sich geändert, bitte neu laden"
 pub const WM_CONFIG_NEU: u32 = WM_APP + 1;
@@ -107,9 +106,10 @@ const TIMER_SPEICHER: usize = 13;
 const TIMER_ICONS: usize = 14;
 /// Timer (Steuerfenster): kurz nach einer Meldung vom Papierkorb nachsehen, ob er voll ist
 const TIMER_PAPIERKORB: usize = 15;
+/// Fenster-Wahl mit Pfeiltasten/Mausrad: 0,65 s nach dem letzten Druck wird geöffnet
+const TIMER_WAHL: usize = 16;
 /// So lange (Sekunden) muss die Maus auf einem Icon ruhen, bis das Namensschild erscheint
 const TIPP_VERZOEGERUNG: f32 = 0.35;
-const VORSCHAU_VERZOEGERUNG: f32 = 0.6; // so lange auf einer laufenden App, bis die Fenster-Vorschau kommt
 
 /// Fensterklassen-Namen (darüber finden sich die Programmteile gegenseitig)
 pub const STEUER_KLASSE: &str = "QuiverSteuerung";
@@ -137,10 +137,11 @@ struct DockApp {
     wird_entfernt: bool,
     rect: Option<Rechteck>, // wo es zuletzt gemalt wurde (Dock-Koordinaten u/w)
 
-    ziel: Ziel,   // woran wir erkennen, ob die App läuft
-    laeuft: bool, // läuft sie gerade?
-    fenster: u8,  // so viele Fenster hat sie offen (höchstens 3)
-    punkt: Feder, // Punkt unter dem Icon (0 = weg, 1 = da)
+    ziel: Ziel,      // woran wir erkennen, ob die App läuft
+    laeuft: bool,    // läuft sie gerade?
+    fenster: u8,     // so viele Fenster hat sie offen (höchstens 3)
+    minimiert: bool, // alle ihre Fenster sind minimiert
+    punkt: Feder,    // Punkt unter dem Icon (0 = weg, 1 = da)
 
     // Einstellbare Animationen (effekte.rs)
     hoch: Feder,            // beim Drüberfahren angehoben (Pixel)
@@ -171,6 +172,7 @@ impl DockApp {
             ziel: laufend::ziel_von(&eintrag_pfad),
             laeuft: false,
             fenster: 0,
+            minimiert: false,
             punkt: Feder::neu(0.0),
             hoch: Feder::neu(0.0),
             glanz: Feder::neu(0.0),
@@ -284,10 +286,14 @@ struct Dock {
     einfahren: Feder,                     // Dock erscheint "Hereingleiten": 1 = noch im Rand, 0 = da
     hover_zuletzt: Option<usize>,         // Icon unter der Maus beim letzten Bild (für den "Hüpfer")
     weg_ab: Option<Instant>,              // ... seit wann die Maus nicht mehr am Dock ist
+    am_rand_seit: Option<Instant>,        // ... seit wann die Maus am Rand-Streifen wartet
+    pfeile_an: bool,                      // Pfeiltasten gerade abgefangen (Maus auf laufender App)
+    vorschau_sofort: bool,                // Fenster-Wahl läuft → Vorschau gleich zeigen
+    vorschau_pause: Option<usize>, // nach einer Fenster-Wahl: Vorschau dieser App erst wieder, wenn die Maus weg war
     hover_seit: Option<(usize, Instant)>, // seit wann die Maus auf welchem Icon ruht
-    geaendert_um: Instant,                // wann zuletzt Einstellungen kamen (zum Abwarten beim Regler-Ziehen)
-    bg: Rechteck,                         // Dock-Hintergrund vom letzten Bild (Dock-Koordinaten)
-    bg_schirm: Rechteck,                  // derselbe in Bildschirm-Koordinaten (für die anderen Docks)
+    geaendert_um: Instant,         // wann zuletzt Einstellungen kamen (zum Abwarten beim Regler-Ziehen)
+    bg: Rechteck,                  // Dock-Hintergrund vom letzten Bild (Dock-Koordinaten)
+    bg_schirm: Rechteck,           // derselbe in Bildschirm-Koordinaten (für die anderen Docks)
     fenster_pos: (i32, i32),
     puffer: Option<Puffer>,
 
@@ -498,6 +504,8 @@ pub fn starte() -> Result<(), String> {
         let _: HWINEVENTHOOK = SetWinEventHook(0x8000, 0x8003, null_mut(), Some(fenster_ereignis_global), 0, 0, flags);
         let _: HWINEVENTHOOK = SetWinEventHook(0x8017, 0x8018, null_mut(), Some(fenster_ereignis_global), 0, 0, flags);
         let _: HWINEVENTHOOK = SetWinEventHook(0x0003, 0x0003, null_mut(), Some(fenster_ereignis_global), 0, 0, flags);
+        // Fenster minimiert / wiederhergestellt (für "Minimierte Apps abdunkeln")
+        let _: HWINEVENTHOOK = SetWinEventHook(0x0016, 0x0017, null_mut(), Some(fenster_ereignis_global), 0, 0, flags);
         laufend_aktualisieren();
 
         // Update-Prüfung: bei jedem Start — kurz danach, damit der Start selbst schnell bleibt
@@ -653,6 +661,10 @@ fn config_neu_laden(erster_start: bool) {
                         einfahren: Feder::neu(0.0),
                         hover_zuletzt: None,
                         weg_ab: None,
+                        am_rand_seit: None,
+                        pfeile_an: false,
+                        vorschau_sofort: false,
+                        vorschau_pause: None,
                         ablage: None,
                         luecke: Feder::neu(0.0),
                         luecke_stelle: 0,
@@ -818,9 +830,11 @@ fn laufend_aktualisieren() {
                 let fenster = laufend::fenster_zahl(&app.ziel, &programme).min(3) as u8;
                 let laeuft = fenster > 0
                     || laufend::im_hintergrund(&app.ziel, prozesse.get_or_insert_with(laufend::laufende_prozesse));
-                if fenster != app.fenster || laeuft != app.laeuft {
+                let minimiert = fenster > 0 && laufend::alle_minimiert(&app.ziel, &programme);
+                if fenster != app.fenster || laeuft != app.laeuft || minimiert != app.minimiert {
                     app.fenster = fenster;
                     app.laeuft = laeuft;
+                    app.minimiert = minimiert;
                     geaendert = true;
                 }
             }

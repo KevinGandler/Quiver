@@ -35,7 +35,7 @@ mod thema;
 mod umbenennen;
 mod vorschau;
 
-pub use umbenennen::umbenennen;
+pub use umbenennen::{datei_umbenennen, umbenennen};
 
 use crate::config::{self, Config, DockConfig};
 use crate::sprache::{tr, trf};

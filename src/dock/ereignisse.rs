@@ -195,6 +195,12 @@ pub(super) unsafe extern "system" fn dock_ereignis(fenster: HWND, nachricht: u32
                 dock.maus_verfolgt = false;
                 dock.wecken();
             });
+            pfeile_pruefen(fenster); // Pfeiltasten wieder freigeben
+            0
+        }
+        WM_HOTKEY if pfeil(fenster, w as i32) => 0,
+        WM_TIMER if w == TIMER_WAHL => {
+            wahl_fertig(fenster);
             0
         }
         WM_LBUTTONDOWN => {
@@ -266,7 +272,8 @@ pub(super) unsafe extern "system" fn dock_ereignis(fenster: HWND, nachricht: u32
             SetCursor(LoadCursorW(null_mut(), zeiger));
             1
         }
-        WM_MBUTTONUP => {
+        // Schon beim Drücken: manche Maus-Treiber schicken das Loslassen nicht zuverlässig
+        WM_MBUTTONDOWN => {
             mittelklick(fenster, l);
             0
         }

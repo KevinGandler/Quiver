@@ -37,6 +37,8 @@ pub struct AppEintrag {
 pub const TRENNER: &str = "---";
 /// So steht der Papierkorb in der Config (Windows öffnet diesen Pfad als Papierkorb-Ordner)
 pub const PAPIERKORB: &str = "shell:RecycleBinFolder";
+/// "Desktop anzeigen" (wie Win+D): Windows schaltet beim Öffnen dieser Adresse den Desktop um
+pub const DESKTOP: &str = "shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}";
 
 impl AppEintrag {
     pub fn trenner() -> Self {
@@ -50,6 +52,12 @@ impl AppEintrag {
     }
     pub fn ist_papierkorb(&self) -> bool {
         self.pfad.eq_ignore_ascii_case(PAPIERKORB)
+    }
+    pub fn desktop() -> Self {
+        AppEintrag { name: tr("Desktop anzeigen").into(), pfad: DESKTOP.into(), icon: None }
+    }
+    pub fn ist_desktop(&self) -> bool {
+        self.pfad.eq_ignore_ascii_case(DESKTOP)
     }
 }
 
@@ -102,6 +110,11 @@ pub struct Einstellungen {
     pub zuletzt_dateien: bool,  // zuletzt geöffnete Dateien im Rechtsklick-Menü
     pub aufmerksam: bool,       // Icon hüpft, wenn die App Aufmerksamkeit will (Taskleiste blinkt)
     pub maus_extras: bool,      // Mittelklick = neues Fenster, Mausrad = Fenster durchblättern, Umschalt+Klick = Admin
+    pub vorschau_ms: u32,       // so lange auf einer laufenden App, bis die Fenster-Vorschau kommt
+    pub minimiert_dimmen: bool, // Apps, deren Fenster alle minimiert sind, blasser zeigen
+    pub gesperrt: bool,         // Icons lassen sich nicht verschieben, entfernen oder hinzufügen
+    pub einblenden_ms: u32,     // Automatisch ausblenden: so lange muss die Maus am Rand sein
+    pub ausblenden_ms: u32,     // ... und so lange weg sein, bis das Dock wegfährt
     pub hintergrund: [u8; 4],
     pub rand: [u8; 4],
     pub hover_farbe: [u8; 4],
@@ -125,6 +138,11 @@ impl Default for Einstellungen {
             zuletzt_dateien: true,
             aufmerksam: true,
             maus_extras: true,
+            vorschau_ms: 600,
+            minimiert_dimmen: true,
+            gesperrt: false,
+            einblenden_ms: 0,
+            ausblenden_ms: 500,
             hintergrund: [25, 25, 30, 190],
             rand: [255, 255, 255, 40],
             hover_farbe: [255, 255, 255, 35],

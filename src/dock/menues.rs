@@ -53,6 +53,10 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
     const PAPIERKORB_OEFFNEN: usize = 11;
     const PAPIERKORB_LEEREN: usize = 12;
     const PAPIERKORB_DAZU: usize = 13;
+    const ALLE_SCHLIESSEN: usize = 14;
+    const ERZWINGEN: usize = 15;
+    const DESKTOP_DAZU: usize = 16;
+    const SPERREN: usize = 17;
     const ZULETZT: usize = 100; // 100, 101 … = zuletzt geöffnete Dateien
 
     // Was liegt unter der Maus? (und läuft die App gerade?)
@@ -64,6 +68,12 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
     let laeuft = treffer
         .as_ref()
         .is_some_and(|(i, _, _)| mit_dock(fenster, |d| d.apps.get(*i).is_some_and(|a| a.laeuft)).unwrap_or(false));
+    let (hat_fenster, ziel) = treffer
+        .as_ref()
+        .and_then(|(i, _, _)| mit_dock(fenster, |d| d.apps.get(*i).map(|a| (a.fenster > 0, a.ziel.clone()))).flatten())
+        .unwrap_or((false, Ziel::Unbekannt));
+    // Den Explorer erzwungen zu beenden, nähme Taskleiste und Desktop mit — das bieten wir nicht an
+    let erzwingbar = matches!(&ziel, Ziel::Exe(p) if !p.ends_with("\\explorer.exe")) || matches!(ziel, Ziel::Aumid(_));
     // Zuletzt geöffnete Dateien der App (nur bei echten Apps, nicht bei Ordnern/Papierkorb)
     let zuletzt: Vec<std::path::PathBuf> = treffer
         .as_ref()
@@ -73,6 +83,9 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
         .unwrap_or_default();
     let hat_papierkorb =
         mit_dock(fenster, |d| d.apps.iter().any(|a| a.eintrag.ist_papierkorb() && !a.wird_entfernt)).unwrap_or(true);
+    let hat_desktop =
+        mit_dock(fenster, |d| d.apps.iter().any(|a| a.eintrag.ist_desktop() && !a.wird_entfernt)).unwrap_or(true);
+    let gesperrt = mit_dock(fenster, |d| d.e.gesperrt).unwrap_or(false);
 
     let mut eintraege: Vec<(usize, String)> = Vec::new();
     match &treffer {
@@ -100,6 +113,12 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
             if laeuft {
                 eintraege.push((NEUES_FENSTER, tr("Neues Fenster öffnen").into()));
             }
+            if laeuft && hat_fenster {
+                eintraege.push((ALLE_SCHLIESSEN, tr("Alle Fenster schließen").into()));
+            }
+            if laeuft && erzwingbar {
+                eintraege.push((ERZWINGEN, tr("Beenden erzwingen …").into()));
+            }
             if Path::new(&e.pfad).is_dir() {
                 eintraege.push((IM_EXPLORER, tr("Im Explorer öffnen").into()));
             }
@@ -124,8 +143,17 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
             if !hat_papierkorb {
                 eintraege.push((PAPIERKORB_DAZU, tr("Papierkorb hinzufügen").into()));
             }
+            if !hat_desktop {
+                eintraege.push((DESKTOP_DAZU, tr("„Desktop anzeigen“ hinzufügen").into()));
+            }
         }
     }
+    // Gesperrt: nichts anbieten, was Icons hinzufügt oder entfernt
+    if gesperrt {
+        eintraege.retain(|(id, _)| ![ENTFERNEN, TRENNER_EINFUEGEN, PAPIERKORB_DAZU, DESKTOP_DAZU].contains(id));
+    }
+    eintraege.push((0, String::new()));
+    eintraege.push((SPERREN, if gesperrt { tr("Dock entsperren") } else { tr("Dock sperren") }.into()));
     eintraege.push((0, String::new()));
     eintraege.push((EINSTELLUNGEN, tr("Einstellungen …").into()));
 
@@ -157,6 +185,20 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
             });
             starte_mit(&zuletzt[n - ZULETZT].to_string_lossy(), None, false);
         }
+        (ALLE_SCHLIESSEN, Some(_)) => laufend::alle_schliessen(&ziel),
+        (ERZWINGEN, Some((_, e, _))) => {
+            let frage: Vec<u16> = crate::sprache::trf(
+                "„{name}“ sofort beenden? Nicht gespeicherte Änderungen gehen verloren.",
+                &[("name", &e.name)],
+            )
+            .encode_utf16()
+            .chain([0])
+            .collect();
+            if MessageBoxW(fenster, frage.as_ptr(), w!("Quiver"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES {
+                laufend::beenden_erzwingen(&ziel);
+                bald_pruefen();
+            }
+        }
         (ADMIN, Some((_, e, _))) => {
             starte_mit(&e.pfad, None, true);
         }
@@ -173,7 +215,14 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
             starte_app(config::PAPIERKORB);
         }
         (PAPIERKORB_LEEREN, _) => papierkorb::leeren(fenster),
-        (PAPIERKORB_DAZU, _) => {
+        (SPERREN, _) => mit_zustand(|z| {
+            if let Some(d) = z.docks.iter_mut().find(|d| d.fenster == fenster) {
+                d.e.gesperrt = !d.e.gesperrt;
+            }
+            speichern(z);
+        })
+        .unwrap_or(()),
+        (PAPIERKORB_DAZU | DESKTOP_DAZU, _) => {
             mit_zustand(|z| {
                 let Some(i) = z.docks.iter().position(|d| d.fenster == fenster) else { return };
                 let platz = lage::max_icons(z.docks[i].kante, &z.docks[i].e, &umfeld_fuer(z, i));
@@ -183,7 +232,7 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
                     dock.wecken();
                     return;
                 }
-                let eintrag = AppEintrag::papierkorb();
+                let eintrag = if auswahl == DESKTOP_DAZU { AppEintrag::desktop() } else { AppEintrag::papierkorb() };
                 let vorlage = icons::lade_fuer(&eintrag);
                 dock.apps.push(DockApp::neu(eintrag, vorlage, false));
                 dock.skaliert_fuer = 0.0;
