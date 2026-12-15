@@ -203,6 +203,38 @@ impl EinstellungsApp {
     // ── Navigation ──────────────────────────────────────────
 
     /// Linke Leiste: Logo, alle Docks, "Neues Dock", Allgemein, Updates & Info
+    /// Suchfeld oben in der Navigation (Strg+F). Gibt die y-Position unter dem Feld zurück.
+    fn suchfeld(&mut self, ui: &mut egui::Ui, x: f32, y: f32, breite: f32) -> f32 {
+        let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(breite, 32.0));
+        let id = egui::Id::unique("einstellungen_suche");
+        let strg_f = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F));
+        let mut feld = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        let fokus = feld.memory(|m| m.has_focus(id));
+        feld.painter().rect_filled(rect, CornerRadius::same(t::R_MITTEL), t::FELD);
+        feld.painter().rect_stroke(
+            rect,
+            CornerRadius::same(t::R_MITTEL),
+            Stroke::new(1.0, if fokus { t::AKZENT } else { t::LINIE }),
+            StrokeKind::Inside,
+        );
+        super::symbole::lupe(feld.painter(), Pos2::new(rect.left() + 16.0, rect.center().y), t::TEXT_3);
+        let innen =
+            Rect::from_min_max(Pos2::new(rect.left() + 30.0, rect.top()), Pos2::new(rect.right() - 8.0, rect.bottom()));
+        let a = feld.put(
+            innen,
+            egui::TextEdit::singleline(&mut self.suche)
+                .id(id)
+                .frame(egui::Frame::NONE)
+                .hint_text(egui::RichText::new(tr("Suchen")).color(t::TEXT_3))
+                .align(egui::Align2::LEFT_CENTER)
+                .desired_width(innen.width()),
+        );
+        if strg_f {
+            a.request_focus();
+        }
+        rect.bottom()
+    }
+
     pub(super) fn navigation(&mut self, ui: &mut egui::Ui, a: &Aufteilung) {
         let ctx = ui.ctx().clone();
         let leiste = a.leiste;
@@ -228,6 +260,9 @@ impl EinstellungsApp {
         let x0 = leiste.left() + if schmal { 10.0 } else { A2 + 2.0 };
         let breite = leiste.width() - 2.0 * (x0 - leiste.left());
         let mut y = leiste.top() + t::TITELLEISTE + A2;
+        if !schmal {
+            y = self.suchfeld(ui, x0, y, breite) + A3;
+        }
         let mut liste: Vec<(Ziel, Rect)> = Vec::new();
         let ueberschrift = |y: &mut f32, text: &str| {
             if schmal {
@@ -273,7 +308,8 @@ impl EinstellungsApp {
             Seite::Animationen => Ziel::Animationen,
             Seite::Info => Ziel::Info,
         };
-        if let Some((_, ziel)) = liste.iter().find(|(z, _)| *z == gewaehlt) {
+        // (Während der Suche ist keine Seite gewählt)
+        if let Some((_, ziel)) = liste.iter().find(|(z, _)| *z == gewaehlt).filter(|_| self.suche.trim().is_empty()) {
             let y = self.markierung.zu(&ctx, ziel.top(), 18.0);
             let pille = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(breite, t::NAV_HOEHE));
             p.rect_filled(pille, CornerRadius::same(t::R_MITTEL), t::FLAECHE_AKTIV);

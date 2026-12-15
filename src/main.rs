@@ -9,8 +9,11 @@ mod anim; // Federn für alle Animationen
 mod dock; // Fenster, Maus, Malen, Menüs (Ordner dock/)
 mod effekte; // einstellbare Animationen + Formen (Trennlinie, Lauf-Anzeige) für alle Docks
 mod fensterbild; // Vorschau der offenen Fenster beim Drüberfahren
+mod hdr; // HDR der Monitore ein-/ausschalten (HDR-Schalter im Dock)
 mod lage; // Wo sitzt ein Dock? Bildschirme, Position, Größe
+mod medien; // Was Windows gerade abspielt (Titel, Cover, Position) + Pause/Weiter/Zurück
 mod menue; // dunkle Rechtsklick-Menüs
+mod player; // Musik-Player: eigene Karte neben einem Dock
 mod render; // Software-Maler (Pixel, Formen, Icons)
 mod schrift; // Text malen
 mod stapel; // Ordner-Stapel (Inhalt neben dem Icon aufklappen)
@@ -130,7 +133,7 @@ fn main() {
     unsafe {
         let mut nachricht: MSG = std::mem::zeroed();
         loop {
-            if dock::braucht_bild() {
+            if dock::braucht_bild() || player::braucht_bild() {
                 while PeekMessageW(&mut nachricht, null_mut(), 0, 0, PM_REMOVE) != 0 {
                     if nachricht.message == WM_QUIT {
                         return;
@@ -139,6 +142,7 @@ fn main() {
                     DispatchMessageW(&nachricht);
                 }
                 dock::naechstes_bild();
+                player::bild();
                 if DwmFlush() < 0 {
                     std::thread::sleep(std::time::Duration::from_millis(8)); // Notlösung ohne DWM
                 }

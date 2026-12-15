@@ -1,6 +1,6 @@
 [package]
 name = "quiver"
-version = "0.20.3"
+version = "0.21.0"
 edition = "2021"
 description = "Quiver"
 authors = ["Kevin Gandler"]
@@ -22,7 +22,9 @@ features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Globalization",
+    "Win32_Devices_Display",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_GdiPlus",
     "Win32_Networking_WinHttp",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",

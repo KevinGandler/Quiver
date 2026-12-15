@@ -127,3 +127,10 @@ pub fn schliessen(p: &Painter, mitte: Pos2, farbe: Color32) {
     linie(p, mitte + Vec2::new(-d, -d), mitte + Vec2::new(d, d), farbe);
     linie(p, mitte + Vec2::new(-d, d), mitte + Vec2::new(d, -d), farbe);
 }
+
+/// Lupe (Suche)
+pub fn lupe(p: &Painter, mitte: Pos2, farbe: Color32) {
+    let s = Stroke::new(1.5, farbe);
+    p.circle_stroke(mitte + Vec2::new(-1.5, -1.5), 4.5, s);
+    p.line_segment([mitte + Vec2::new(1.8, 1.8), mitte + Vec2::new(5.0, 5.0)], s);
+}

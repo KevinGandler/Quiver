@@ -122,12 +122,21 @@ pub fn rollbereich(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug
 /// Eine Gruppe zusammengehöriger Einstellungen: kleine Überschrift, darunter ein Kasten.
 /// Zwischen den Zeilen kommen die Trennlinien von selbst.
 pub fn gruppe(ui: &mut egui::Ui, titel: &str, inhalt: impl FnOnce(&mut Gruppe)) {
+    // Suche: nur passende Zeilen, ohne Kasten, mit Überschrift "Ort › Gruppe" vor dem ersten Treffer
+    if super::suche::aktiv() {
+        let mut g = Gruppe { ui, n: 0, titel: titel.to_string(), kopf: false };
+        inhalt(&mut g);
+        if g.kopf {
+            g.ui.add_space(A4);
+        }
+        return;
+    }
     if !titel.is_empty() {
         ui.add(egui::Label::new(egui::RichText::new(titel).font(t::fett(t::S_ABSCHNITT)).color(t::TEXT_2)));
         ui.add_space(A1);
     }
     kasten(ui, |ui| {
-        let mut g = Gruppe { ui, n: 0 };
+        let mut g = Gruppe { ui, n: 0, titel: String::new(), kopf: true };
         inhalt(&mut g);
     });
     ui.add_space(A5);
@@ -152,11 +161,20 @@ fn kasten<R>(ui: &mut egui::Ui, inhalt: impl FnOnce(&mut egui::Ui) -> R) -> R {
 pub struct Gruppe<'a> {
     pub ui: &'a mut egui::Ui,
     n: usize,
+    titel: String, // für die Suche
+    kopf: bool,    // Suche: Überschrift schon gemalt?
 }
 
 impl Gruppe<'_> {
     /// Vor jeder Zeile außer der ersten: Trennlinie
     fn naechste(&mut self) {
+        if !self.kopf {
+            self.kopf = true;
+            treffer_kopf(self.ui, &self.titel);
+        }
+        if super::suche::aktiv() {
+            super::suche::treffer_zaehlen();
+        }
         if self.n > 0 {
             trennlinie(self.ui);
         }
@@ -165,6 +183,9 @@ impl Gruppe<'_> {
 
     /// Zeile mit beliebigem Bedienelement rechts (`breite` = wie viel Platz es braucht)
     pub fn zeile(&mut self, name: &str, hinweis: &str, breite: f32, rechts: impl FnOnce(&mut egui::Ui)) {
+        if !super::suche::passt(&[name, hinweis, &self.titel]) {
+            return;
+        }
         self.naechste();
         zeile(self.ui, name, hinweis, breite, rechts);
     }
@@ -233,15 +254,40 @@ impl Gruppe<'_> {
 
     /// Eigener Inhalt über die ganze Breite, OHNE Innenabstand (z. B. eine Zeile der App-Liste)
     pub fn eigene(&mut self, inhalt: impl FnOnce(&mut egui::Ui)) {
+        if !super::suche::passt(&[&self.titel]) {
+            return;
+        }
         self.naechste();
         inhalt(self.ui);
     }
 
     /// Freier Inhalt über die ganze Breite (z. B. die Look-Kacheln)
     pub fn frei(&mut self, inhalt: impl FnOnce(&mut egui::Ui)) {
+        self.frei_mit("", inhalt);
+    }
+
+    /// Wie `frei`, aber unter `name` auch auffindbar (z. B. die Look-Kacheln unter "Look")
+    pub fn frei_mit(&mut self, name: &str, inhalt: impl FnOnce(&mut egui::Ui)) {
+        if !super::suche::passt(&[name, &self.titel]) {
+            return;
+        }
         self.naechste();
         ui_mit_rand(self.ui, inhalt);
     }
+}
+
+/// Suche: Überschrift über den Treffern einer Gruppe — "Hauptdock › Verhalten › Maus", anklickbar
+fn treffer_kopf(ui: &mut egui::Ui, titel: &str) {
+    let ort = super::suche::ort_text();
+    let text = if titel.is_empty() { ort } else { format!("{ort} › {titel}") };
+    ui.add_space(A2);
+    let a = ui.add(
+        egui::Label::new(egui::RichText::new(text).font(t::fett(t::S_KLEIN)).color(t::AKZENT)).sense(Sense::click()),
+    );
+    if a.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        super::suche::springen();
+    }
+    ui.add_space(A1);
 }
 
 const REGLER_BREITE: f32 = 200.0;
@@ -314,6 +360,11 @@ pub fn aufklappbar_mit_abstand(
     abstand: f32,
     inhalt: impl FnOnce(&mut Gruppe),
 ) {
+    // Suche: aufgeklappt wie eine normale Gruppe (Treffer sollen nicht versteckt sein)
+    if super::suche::aktiv() {
+        gruppe(ui, titel, inhalt);
+        return;
+    }
     let mut zustand = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
     kasten(ui, |ui| {
         // Kopfzeile
@@ -351,7 +402,7 @@ pub fn aufklappbar_mit_abstand(
             zustand.toggle(ui);
         }
         zustand.show_body_unindented(ui, |ui| {
-            let mut g = Gruppe { ui, n: 1 }; // n = 1 → schon die erste Zeile bekommt eine Trennlinie
+            let mut g = Gruppe { ui, n: 1, titel: String::new(), kopf: true }; // n = 1 → schon die erste Zeile bekommt eine Trennlinie
             inhalt(&mut g);
         });
     });
@@ -553,7 +604,7 @@ pub fn textfeld(ui: &mut egui::Ui, text: &mut String, max_zeichen: usize, breite
 }
 
 /// Wie breit werden die Segmente für diese Namen?
-fn segmente_breite(ui: &egui::Ui, namen: &[&str]) -> f32 {
+pub fn segmente_breite(ui: &egui::Ui, namen: &[&str]) -> f32 {
     namen.iter().map(|n| text_breite(ui, n, t::normal(13.0)) + 24.0).sum::<f32>() + 6.0
 }
 

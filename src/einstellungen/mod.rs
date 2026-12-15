@@ -29,6 +29,7 @@ mod seite_animationen;
 mod seite_apps;
 mod seite_dock;
 mod seite_info;
+mod suche;
 mod symbole;
 mod system;
 mod thema;
@@ -128,6 +129,7 @@ struct EinstellungsApp {
     auswahl: usize,      // welches Dock gerade bearbeitet wird
     seite: Seite,
     reiter: Reiter,
+    suche: String,         // Suchfeld oben in der Navigation (leer = keine Suche)
     loeschen: Option<u32>, // Dock, bei dem "Löschen" im Seitenkopf einmal geklickt wurde (zweiter Klick löscht)
     muell: Option<u32>,    // ... dasselbe für den Mülleimer in der Navigation
     autostart: bool,       // steht Quiver im Windows-Autostart?
@@ -135,6 +137,7 @@ struct EinstellungsApp {
     apps: seite_apps::Apps, // Reiter "Apps": Icons, Rückgängig, Startmenü-Auswahl
     meldungen: Meldungen,
     sicherung: Option<(String, bool)>,         // Ergebnis von Export/Import (Text, ok?)
+    hdr: (f64, Vec<crate::hdr::Monitor>),      // HDR-Monitore (wann zuletzt gelesen, Liste)
     update: Arc<Mutex<Option<update::Stand>>>, // Ergebnis der Update-Prüfung (None = nie geprüft)
     installation: Arc<Mutex<Option<Installation>>>, // läuft gerade ein automatisches Update?
 
@@ -160,6 +163,7 @@ impl EinstellungsApp {
             auswahl: 0,
             seite: Seite::Dock,
             reiter: Reiter::Apps,
+            suche: String::new(),
             loeschen: None,
             muell: None,
             autostart: autostart::ist_an(),
@@ -167,6 +171,7 @@ impl EinstellungsApp {
             apps: seite_apps::Apps::default(),
             meldungen: Meldungen::default(),
             sicherung: None,
+            hdr: (f64::NEG_INFINITY, Vec::new()),
             update: Arc::new(Mutex::new(None)),
             installation: Arc::new(Mutex::new(None)),
             hatte_fokus: true,
@@ -383,6 +388,40 @@ impl EinstellungsApp {
     }
 }
 
+impl EinstellungsApp {
+    /// Suchergebnisse: alle Seiten, aber nur die passenden Zeilen (siehe suche.rs)
+    fn seite_suche(&mut self, ui: &mut egui::Ui) {
+        bausteine::seiten_titel(ui, tr("Suche"), tr("Klick auf eine Überschrift springt dorthin"));
+        ui.add_space(thema::A4);
+        let gewaehlt = self.auswahl;
+        bausteine::rollbereich(ui, "suche", |ui| {
+            suche::ort(tr("Allgemein").into(), suche::Sprung::Allgemein);
+            ui.push_id("s_allgemein", |ui| self.allgemein_inhalt(ui));
+            for i in 0..self.config.docks.len() {
+                self.auswahl = i;
+                let (id, name) = (self.config.docks[i].id, self.config.docks[i].name.clone());
+                for (k, reiter) in Reiter::ALLE.iter().enumerate() {
+                    suche::ort(format!("{name} › {}", reiter.name()), suche::Sprung::Dock(i, k as u8));
+                    ui.push_id(("s_dock", id, k), |ui| match reiter {
+                        Reiter::Apps => self.reiter_apps(ui),
+                        Reiter::Platzierung => self.reiter_platzierung(ui),
+                        Reiter::Aussehen => self.reiter_aussehen(ui),
+                        Reiter::Verhalten => self.reiter_verhalten(ui),
+                    });
+                }
+            }
+            self.auswahl = gewaehlt;
+            suche::ort(tr("Animationen").into(), suche::Sprung::Animationen);
+            ui.push_id("s_animationen", |ui| self.animationen_inhalt(ui));
+            suche::ort(tr("Updates & Info").into(), suche::Sprung::Info);
+            ui.push_id("s_info", |ui| self.info_inhalt(ui));
+            if suche::treffer() == 0 {
+                bausteine::hinweis(ui, tr("Nichts gefunden"), thema::TEXT_2);
+            }
+        });
+    }
+}
+
 impl eframe::App for EinstellungsApp {
     // Beim Schließen (egal wie: X, Esc, Dock beendet) merken, wo das Fenster war
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -413,6 +452,11 @@ impl eframe::App for EinstellungsApp {
         }
         self.hatte_fokus = fokus;
         let vorher = self.config.clone();
+        // Strg+F = Suche, Esc = Suche weg
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !self.suche.is_empty() {
+            self.suche.clear();
+        }
+        suche::setzen(&self.suche);
 
         // Beim Öffnen sanft einblenden
         let ein = self.einblenden.zu(&ctx, 1.0, 9.0);
@@ -429,12 +473,28 @@ impl eframe::App for EinstellungsApp {
         ui.scope_builder(egui::UiBuilder::new().max_rect(inhalt), |ui| {
             ui.multiply_opacity(s);
             match self.seite {
+                _ if suche::aktiv() => self.seite_suche(ui),
                 Seite::Dock => self.seite_dock(ui),
                 Seite::Allgemein => self.seite_allgemein(ui),
                 Seite::Animationen => self.seite_animationen(ui),
                 Seite::Info => self.seite_info(ui),
             }
         });
+
+        // Auf einen Treffer geklickt → dorthin, Suche weg
+        if let Some(sprung) = suche::sprung_nehmen() {
+            self.suche.clear();
+            match sprung {
+                suche::Sprung::Dock(i, r) => {
+                    self.gehe_zu(Seite::Dock, i);
+                    self.reiter = Reiter::ALLE[r as usize];
+                }
+                suche::Sprung::Allgemein => self.gehe_zu(Seite::Allgemein, self.auswahl),
+                suche::Sprung::Animationen => self.gehe_zu(Seite::Animationen, self.auswahl),
+                suche::Sprung::Info => self.gehe_zu(Seite::Info, self.auswahl),
+            }
+            self.seitenwechsel.setze(0.0);
+        }
 
         // Startmenü-Auswahl (falls offen) — liegt über allem
         self.auswahl_zeigen(ui, aufteilung.fenster);

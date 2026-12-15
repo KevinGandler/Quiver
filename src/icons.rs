@@ -43,6 +43,9 @@ pub fn lade_fuer(eintrag: &crate::config::AppEintrag) -> Option<Icon> {
     if eintrag.ist_papierkorb() {
         return papierkorb_icon(); // leer oder voll → nie aus dem Zwischenspeicher
     }
+    if let Some(kennung) = crate::config::hdr_ziel(&eintrag.pfad) {
+        return Some(crate::hdr::icon(crate::hdr::ist_an(kennung))); // an oder aus → immer frisch
+    }
     cache_lesen(eintrag).or_else(|| lade_fuer_frisch(eintrag))
 }
 
@@ -52,8 +55,8 @@ pub fn lade_fuer_frisch(eintrag: &crate::config::AppEintrag) -> Option<Icon> {
     if eintrag.ist_trenner() {
         return None;
     }
-    if eintrag.ist_papierkorb() {
-        return papierkorb_icon();
+    if eintrag.ist_papierkorb() || crate::config::hdr_ziel(&eintrag.pfad).is_some() {
+        return lade_fuer(eintrag);
     }
     let icon = eintrag
         .icon
@@ -140,7 +143,7 @@ pub fn cache_aufraeumen(behalten: &[&crate::config::AppEintrag]) {
 
 /// Ist das gespeicherte Icon alt (oder fehlt es)? Dann sollte es aufgefrischt werden.
 pub fn cache_veraltet(eintrag: &crate::config::AppEintrag) -> bool {
-    if eintrag.ist_trenner() || eintrag.ist_papierkorb() {
+    if eintrag.ist_trenner() || eintrag.ist_papierkorb() || crate::config::hdr_ziel(&eintrag.pfad).is_some() {
         return false;
     }
     std::fs::metadata(cache_datei(eintrag))
@@ -537,7 +540,11 @@ unsafe fn icon_zu_pixel(handle: HICON) -> Option<Icon> {
 }
 
 /// Kopiert die Pixel eines Windows-Bilds als 32-Bit-Werte heraus.
-unsafe fn lies_bitmap(bitmap: windows_sys::Win32::Graphics::Gdi::HBITMAP, breite: i32, hoehe: i32) -> Option<Vec<u32>> {
+pub(crate) unsafe fn lies_bitmap(
+    bitmap: windows_sys::Win32::Graphics::Gdi::HBITMAP,
+    breite: i32,
+    hoehe: i32,
+) -> Option<Vec<u32>> {
     let mut bild_info: BITMAPINFO = std::mem::zeroed();
     bild_info.bmiHeader = BITMAPINFOHEADER {
         biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,

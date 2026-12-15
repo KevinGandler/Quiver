@@ -63,7 +63,7 @@ impl EinstellungsApp {
         b::rollbereich(ui, "animationen", |ui| self.animationen_inhalt(ui));
     }
 
-    fn animationen_inhalt(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn animationen_inhalt(&mut self, ui: &mut egui::Ui) {
         let jetzt = ui.input(|i| i.time);
         let i = self.index();
         let stil = Stil::von(&self.config.docks[i].einstellungen);
@@ -73,7 +73,7 @@ impl EinstellungsApp {
 
         // ── Formen ──────────────────────────────────────────
         b::gruppe(ui, tr("Formen"), |g| {
-            g.frei(|ui| {
+            g.frei_mit(tr("Trennlinie"), |ui| {
                 ui.label(egui::RichText::new(tr("Trennlinie")).size(t::S_ZEILE).color(t::TEXT));
                 if let Some(neu) = form_kacheln(ui, "trennlinie", &effekte::TRENNLINIEN, an.trennlinie, |p, r, form| {
                     trenner_bild(p, r, form, &e)
@@ -81,7 +81,7 @@ impl EinstellungsApp {
                     an.trennlinie = neu;
                 }
             });
-            g.frei(|ui| {
+            g.frei_mit(tr("Anzeige für laufende Apps"), |ui| {
                 ui.label(egui::RichText::new(tr("Anzeige für laufende Apps")).size(t::S_ZEILE).color(t::TEXT));
                 if let Some(neu) = form_kacheln(ui, "punkt", &effekte::PUNKTE, an.punkt, |p, r, form| {
                     punkt_bild(p, r, form, &e, &stil)
@@ -93,8 +93,12 @@ impl EinstellungsApp {
         });
 
         // ── Die 10 Animationen ──────────────────────────────
-        ui.add(egui::Label::new(egui::RichText::new(tr("Bewegung")).font(t::fett(t::S_ABSCHNITT)).color(t::TEXT_2)));
-        ui.add_space(A1);
+        if !super::suche::aktiv() {
+            ui.add(egui::Label::new(
+                egui::RichText::new(tr("Bewegung")).font(t::fett(t::S_ABSCHNITT)).color(t::TEXT_2),
+            ));
+            ui.add_space(A1);
+        }
         for (gruppe, effekt, vorfuehrung) in gruppen(an) {
             let aktuell = tr(gruppe.namen[effekt.stil() as usize]);
             let hinweis = if effekt.tempo != 1.0 || effekt.staerke != 1.0 {
@@ -199,18 +203,21 @@ fn varianten(ui: &mut egui::Ui, id: &str, namen: &[&'static str; 6], aktuell: u8
 }
 
 /// 6 Kacheln mit kleinem Bild + Namen (für Trennlinie / Lauf-Anzeige). Gibt die gewählte zurück.
-fn form_kacheln(
+pub(super) fn form_kacheln(
     ui: &mut egui::Ui,
     id: &str,
-    namen: &[&'static str; 6],
+    namen: &[&'static str],
     aktuell: u8,
     bild: impl Fn(&egui::Painter, Rect, u8),
 ) -> Option<u8> {
     let abstand = A2;
     let breite = ui.available_width();
-    let spalten = if breite >= 6.0 * 88.0 + 5.0 * abstand { 6 } else { 3 };
+    // So viele Spalten wie (mit ≥ 88 px pro Kachel) passen, die Zeilen dann gleichmäßig füllen
+    let n = namen.len().max(1);
+    let passen = (((breite + abstand) / (88.0 + abstand)) as usize).clamp(1, n);
+    let zeilen = n.div_ceil(passen);
+    let spalten = n.div_ceil(zeilen);
     let kachel_b = (breite - abstand * (spalten - 1) as f32) / spalten as f32;
-    let zeilen = 6 / spalten;
     let hoehe = 72.0;
     let (rahmen, _) = ui
         .allocate_exact_size(Vec2::new(breite, zeilen as f32 * hoehe + (zeilen - 1) as f32 * abstand), Sense::hover());

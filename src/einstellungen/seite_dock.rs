@@ -31,8 +31,8 @@ impl EinstellungsApp {
 
         // Vorschau: wächst mit dem Fenster, lässt aber immer genug Platz für die Einstellungen.
         // Senkrechte Docks brauchen mehr Höhe. (Hängt NICHT von den Reglern ab → nichts springt.)
-        let (anteil, max) = if self.config.docks[i].kante.waagrecht() { (0.34, 250.0) } else { (0.42, 340.0) };
-        let hoehe = (ui.available_height() * anteil).clamp(132.0, max);
+        let (anteil, max) = if self.config.docks[i].kante.waagrecht() { (0.27, 200.0) } else { (0.36, 290.0) };
+        let hoehe = (ui.available_height() * anteil).clamp(118.0, max);
         self.vorschau.zeigen(ui, &self.config, i, hoehe);
 
         let namen: Vec<&str> = Reiter::ALLE.iter().map(|r| r.name()).collect();
@@ -152,7 +152,7 @@ impl EinstellungsApp {
 
     // ── Reiter "Platzierung" ────────────────────────────────
 
-    fn reiter_platzierung(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn reiter_platzierung(&mut self, ui: &mut egui::Ui) {
         let d = self.index();
         let schirme = lage::bildschirme();
         // Gespeicherter Name eines Bildschirms: Hauptbildschirm = "" (siehe lage.rs)
@@ -247,13 +247,18 @@ impl EinstellungsApp {
                     dock.position = 0.5;
                 }
             });
-            g.schalter(tr("Fixiert"), tr("Aus = Dock mit der Maus am Hintergrund verschieben"), &mut dock.fixiert);
+            g.schalter(tr("Fixiert"), tr("Aus = mit der Maus verschieben"), &mut dock.fixiert);
+            g.schalter(
+                tr("Dock sperren"),
+                tr("Apps nicht verschieben, entfernen oder hinzufügen"),
+                &mut dock.einstellungen.gesperrt,
+            );
         });
     }
 
     // ── Reiter "Aussehen" ───────────────────────────────────
 
-    fn reiter_aussehen(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn reiter_aussehen(&mut self, ui: &mut egui::Ui) {
         // Wie viel Platz hat dieses Dock auf seinem Bildschirm?
         let i = self.index();
         let umfeld = lage::umfeld_aus_config(&self.config, i);
@@ -305,19 +310,13 @@ impl EinstellungsApp {
             g.regler(tr("Innenabstand"), tr("Platz zwischen Icons und Rand"), &mut e.innenabstand, 0..=40, |v| {
                 format!("{v:.0} px")
             });
-            g.regler(
-                tr("Rand"),
-                tr("Dicke der Linie ums Dock — ganz links = kein Rand"),
-                &mut e.rand_breite,
-                0.0..=6.0,
-                |v| {
-                    if v < 0.05 {
-                        tr("Aus").into()
-                    } else {
-                        format!("{:.1} px", v).replace(".0 px", " px")
-                    }
-                },
-            );
+            g.regler(tr("Rand"), tr("Ganz links = kein Rand"), &mut e.rand_breite, 0.0..=6.0, |v| {
+                if v < 0.05 {
+                    tr("Aus").into()
+                } else {
+                    format!("{:.1} px", v).replace(".0 px", " px")
+                }
+            });
         });
         b::aufklappbar(
             ui,
@@ -325,31 +324,26 @@ impl EinstellungsApp {
             tr("Eigene Farben"),
             tr("Hintergrund, Rand & Trennlinien, Hover-Kachel"),
             |g| {
-                g.farbe(tr("Hintergrund"), tr("Farbe + Durchsichtigkeit"), &mut e.hintergrund);
+                g.farbe(tr("Hintergrund"), "", &mut e.hintergrund);
                 // Gilt auch bei "Kein Rand" — die Trennlinien haben dieselbe Farbe
-                g.farbe(tr("Rand & Trennlinien"), tr("Linie ums Dock und die Trennlinien zwischen Icons"), &mut e.rand);
-                g.farbe(tr("Hover-Kachel"), tr("Hinter dem Icon unter der Maus"), &mut e.hover_farbe);
+                g.farbe(tr("Rand & Trennlinien"), "", &mut e.rand);
+                g.farbe(tr("Hover-Kachel"), "", &mut e.hover_farbe);
             },
         );
         b::gruppe(ui, "", |g| {
-            g.zeile(
-                tr("Aussehen zurücksetzen"),
-                tr("Größe, Form, Farben und Verhalten — die Position bleibt"),
-                130.0,
-                |ui| {
-                    if b::knopf(ui, tr("Zurücksetzen"), Art::Gefahr).clicked() {
-                        let abstand = e.abstand_unten;
-                        *e = Einstellungen::default();
-                        e.abstand_unten = abstand;
-                    }
-                },
-            );
+            g.zeile(tr("Aussehen zurücksetzen"), tr("Die Position bleibt"), 130.0, |ui| {
+                if b::knopf(ui, tr("Zurücksetzen"), Art::Gefahr).clicked() {
+                    let abstand = e.abstand_unten;
+                    *e = Einstellungen::default();
+                    e.abstand_unten = abstand;
+                }
+            });
         });
     }
 
     // ── Reiter "Verhalten" ──────────────────────────────────
 
-    fn reiter_verhalten(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn reiter_verhalten(&mut self, ui: &mut egui::Ui) {
         let dock = self.dock();
         let id = dock.id;
         b::gruppe(ui, tr("Maus"), |g| {
@@ -358,14 +352,10 @@ impl EinstellungsApp {
                 format!("{:.0} %", v * 100.0)
             });
             g.schalter(tr("Welle"), tr("Nachbar-Icons wachsen mit — wie beim Mac"), &mut e.welle);
-            g.schalter(
-                tr("Namen anzeigen"),
-                tr("Kleines Schild mit dem App-Namen beim Drüberfahren"),
-                &mut e.namen_zeigen,
-            );
+            g.schalter(tr("Namen anzeigen"), tr("Beim Drüberfahren"), &mut e.namen_zeigen);
             g.schalter(
                 tr("Fenster-Vorschau"),
-                tr("Bleibt die Maus kurz auf einer offenen App, erscheinen ihre Fenster als kleine Bilder"),
+                tr("Fenster als kleine Bilder beim Drüberfahren"),
                 &mut e.fenster_vorschau,
             );
             if e.fenster_vorschau {
@@ -377,45 +367,33 @@ impl EinstellungsApp {
                     |v| format!("{v:.0} ms"),
                 );
             }
-            g.schalter(
-                tr("Zuletzt geöffnete Dateien"),
-                tr("Rechtsklick auf eine App zeigt die Dateien, die du zuletzt damit geöffnet hast"),
-                &mut e.zuletzt_dateien,
-            );
+        });
+        b::gruppe(ui, tr("Klicks"), |g| {
+            let e = &mut dock.einstellungen;
+            g.schalter(tr("Zuletzt geöffnete Dateien"), tr("Im Rechtsklick-Menü einer App"), &mut e.zuletzt_dateien);
             g.schalter(
                 tr("Mittelklick und Mausrad"),
-                tr("Mittelklick öffnet ein neues Fenster, Mausrad und Pfeiltasten blättern durch die Fenster, Umschalt+Klick startet als Administrator"),
+                tr("Mittelklick: neues Fenster · Mausrad: Fenster wechseln · Umschalt+Klick: als Admin"),
                 &mut e.maus_extras,
-            );
-            g.schalter(
-                tr("Hüpfen bei Benachrichtigung"),
-                tr("Das Icon hüpft, wenn die App in der Taskleiste blinkt"),
-                &mut e.aufmerksam,
-            );
-            g.schalter(
-                tr("Dock sperren"),
-                tr("Icons lassen sich nicht mehr verschieben, entfernen oder hinzufügen"),
-                &mut e.gesperrt,
             );
         });
         b::gruppe(ui, tr("Anzeige"), |g| {
-            g.schalter(
-                tr("Laufende Apps markieren"),
-                tr("Balken unter Apps, die gerade geöffnet sind"),
-                &mut dock.einstellungen.laeuft_punkt,
-            );
+            g.schalter(tr("Laufende Apps markieren"), "", &mut dock.einstellungen.laeuft_punkt);
             if dock.einstellungen.laeuft_punkt {
                 g.schalter(
                     tr("Mehrere Fenster zeigen"),
-                    tr("Eine Markierung pro offenem Fenster, höchstens drei"),
+                    tr("Eine Markierung pro Fenster"),
                     &mut dock.einstellungen.fenster_zahl,
                 );
             }
+            g.schalter(tr("Minimierte Apps abdunkeln"), "", &mut dock.einstellungen.minimiert_dimmen);
             g.schalter(
-                tr("Minimierte Apps abdunkeln"),
-                tr("Apps, deren Fenster alle minimiert sind, werden blasser"),
-                &mut dock.einstellungen.minimiert_dimmen,
+                tr("Hüpfen bei Benachrichtigung"),
+                tr("Wenn die App in der Taskleiste blinkt"),
+                &mut dock.einstellungen.aufmerksam,
             );
+        });
+        b::gruppe(ui, tr("Sichtbarkeit"), |g| {
             if let Some(neu) = g.auswahl(
                 tr("Ebene"),
                 tr("Nur Desktop = liegt hinter allen Fenstern"),
@@ -427,11 +405,7 @@ impl EinstellungsApp {
             ) {
                 dock.nur_desktop = neu == 1;
             }
-            g.schalter(
-                tr("Automatisch ausblenden"),
-                tr("Fährt in den Rand, wenn die Maus weg ist — Maus an den Rand holt es zurück"),
-                &mut dock.auto_ausblenden,
-            );
+            g.schalter(tr("Automatisch ausblenden"), tr("Maus an den Rand holt es zurück"), &mut dock.auto_ausblenden);
             if dock.auto_ausblenden {
                 let e = &mut dock.einstellungen;
                 g.regler(
@@ -450,6 +424,211 @@ impl EinstellungsApp {
                 );
             }
         });
+        self.player_gruppe(ui);
+    }
+
+    /// Musik-Player: an diesem Dock an/aus (nur an einem gleichzeitig), Seite, wann sichtbar
+    fn player_gruppe(&mut self, ui: &mut egui::Ui) {
+        let i = self.index();
+        let id = self.config.docks[i].id;
+        let kante = self.config.docks[i].kante;
+        let andere = self
+            .config
+            .allgemein
+            .player
+            .as_ref()
+            .filter(|p| p.dock != id)
+            .and_then(|p| self.config.docks.iter().find(|d| d.id == p.dock).map(|d| d.name.clone()));
+        let player = &mut self.config.allgemein.player;
+        let mut an = player.as_ref().is_some_and(|p| p.dock == id);
+        let hinweis = match &andere {
+            Some(name) => trf("Läuft gerade am Dock „{name}“ — hier einschalten holt ihn her", &[("name", name)]),
+            None => tr("Für Spotify, YouTube & Co. — an einem Dock").into(),
+        };
+        b::gruppe(ui, tr("Musik-Player"), |g| {
+            if g.schalter(tr("Musik-Player an diesem Dock"), &hinweis, &mut an) {
+                *player = an.then(|| crate::config::Player {
+                    dock: id,
+                    // Standard: neben dem Dock (unten/oben) bzw. darunter (links/rechts)
+                    seite: if kante.waagrecht() { Kante::Rechts } else { Kante::Unten },
+                    immer: false,
+                    fortschritt: 1,
+                });
+            }
+            let Some(p) = player.as_mut().filter(|p| p.dock == id) else { return };
+            let namen: Vec<&str> = Kante::ALLE.iter().map(|k| k.name()).collect();
+            let jetzt = Kante::ALLE.iter().position(|k| *k == p.seite).unwrap_or(0);
+            if let Some(neu) = g.auswahl(
+                tr("Seite"),
+                tr("Zum Rand hin rückt das Dock nach innen"),
+                egui::Id::unique(("player_seite", id)),
+                &namen,
+                jetzt,
+                &[],
+                "",
+            ) {
+                p.seite = Kante::ALLE[neu];
+            }
+            if let Some(neu) = g.auswahl(
+                tr("Anzeigen"),
+                tr("Nur beim Abspielen: verschwindet 10 s nach Pause"),
+                egui::Id::unique(("player_immer", id)),
+                &[tr("Nur beim Abspielen"), tr("Immer")],
+                p.immer as usize,
+                &[],
+                "",
+            ) {
+                p.immer = neu == 1;
+            }
+            // Fortschrittsleiste: Kacheln mit kleiner, laufender Vorschau
+            let zeit = g.ui.input(|i| i.time) as f32;
+            g.ui.ctx().request_repaint(); // Vorschauen bewegen sich
+            g.frei(|ui| {
+                ui.label(egui::RichText::new(tr("Fortschritt")).size(t::S_ZEILE).color(t::TEXT));
+                let gewaehlt = super::seite_animationen::form_kacheln(
+                    ui,
+                    "fortschritt",
+                    &FORTSCHRITT,
+                    p.fortschritt,
+                    |pt, r, stil| fortschritt_bild(pt, r, stil, zeit),
+                );
+                if let Some(neu) = gewaehlt {
+                    p.fortschritt = neu;
+                }
+            });
+        });
+    }
+}
+
+/// Die Fortschritts-Stile (Reihenfolge = Nummer in der Config)
+const FORTSCHRITT: [&str; 7] = [
+    trk("Gerade"),
+    trk("Welle"),
+    trk("Glanzlicht"),
+    trk("Spektrum"),
+    trk("Perlen"),
+    trk("Doppelhelix"),
+    trk("Herzschlag"),
+];
+
+/// Kleine laufende Vorschau eines Fortschritts-Stils (spielt alle 4 s kurz Pause, damit man auch
+/// das Ein- und Ausblenden sieht)
+fn fortschritt_bild(p: &egui::Painter, r: Rect, stil: u8, zeit: f32) {
+    use std::f32::consts::{PI, TAU};
+    let akzent = Color32::from_rgb(236, 64, 122);
+    let weiss = Color32::WHITE;
+    let blass = Color32::from_white_alpha(45);
+    let (x0, x1, y) = (r.left() + 12.0, r.right() - 12.0, r.center().y);
+    let zyklus = zeit % 4.0;
+    // an: weich 0..1 (3 s spielen, 1 s Pause)
+    let an = ((zyklus * 4.0).min((3.2 - zyklus) * 4.0)).clamp(0.0, 1.0);
+    let k = x0 + (x1 - x0) * (0.55 + 0.05 * ((zeit / 4.0).fract()));
+    let rest = |ab: f32| p.line_segment([Pos2::new(ab, y), Pos2::new(x1, y)], Stroke::new(2.0, blass));
+    let kurve = |von: f32, bis: f32, f: &dyn Fn(f32) -> f32, b: f32, c: Color32| {
+        let pts: Vec<Pos2> =
+            (0..=((bis - von).max(1.0) as i32)).map(|i| Pos2::new(von + i as f32, f(von + i as f32))).collect();
+        p.add(egui::Shape::line(pts, Stroke::new(b, c)));
+    };
+    let glatt = |t: f32| {
+        let t = t.clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    match stil {
+        1 => {
+            rest(k + 4.0);
+            let f = |x: f32| {
+                y + 3.0
+                    * an
+                    * glatt(((x - x0) / 8.0).min((k - 3.0 - x) / 8.0))
+                    * ((x - x0) / 14.0 * TAU - zeit * 5.0).sin()
+            };
+            kurve(x0, k - 3.0, &f, 3.0, akzent);
+            p.rect_filled(Rect::from_center_size(Pos2::new(k, y), Vec2::new(3.0, 11.0)), 1.5, akzent);
+        }
+        2 => {
+            rest(k);
+            p.line_segment([Pos2::new(x0, y), Pos2::new(k, y)], Stroke::new(4.0, akzent));
+            let gx = x0 + (k - x0) * glatt((zeit % 1.8) / 1.8);
+            p.line_segment(
+                [Pos2::new((gx - 8.0).max(x0), y), Pos2::new((gx + 8.0).min(k), y)],
+                Stroke::new(4.0, Color32::from_white_alpha((150.0 * an) as u8)),
+            );
+            let q = (zeit % 1.2) / 1.2;
+            p.circle_stroke(
+                Pos2::new(k, y),
+                4.0 + q * 7.0,
+                Stroke::new(1.2, akzent.gamma_multiply((1.0 - q) * 0.7 * an)),
+            );
+            p.circle_filled(Pos2::new(k, y), 4.0, weiss);
+        }
+        3 => {
+            let mut x = k + 5.0;
+            while x < x1 {
+                p.circle_filled(Pos2::new(x, y), 0.9, blass);
+                x += 4.0;
+            }
+            let mut i = 0;
+            let mut x = x0;
+            while x < k - 2.0 {
+                let ton = (zeit * (5.1 + (i * 7 % 5) as f32 * 0.9) + i as f32 * 1.7).sin().abs();
+                let h = 2.0 + an * (2.0 + 9.0 * ton);
+                p.rect_filled(Rect::from_center_size(Pos2::new(x, y), Vec2::new(2.0, h)), 1.0, akzent);
+                x += 4.0;
+                i += 1;
+            }
+            p.rect_filled(Rect::from_center_size(Pos2::new(k, y), Vec2::new(3.0, 13.0)), 1.5, weiss);
+        }
+        4 => {
+            let mut i = 0;
+            let mut x = x0;
+            while x <= x1 {
+                if x <= k {
+                    let w = 0.5 + 0.5 * (i as f32 * 0.7 - zeit * 7.0).sin();
+                    p.circle_filled(Pos2::new(x, y), 2.0 + 0.9 * w * an, akzent);
+                } else {
+                    p.circle_filled(Pos2::new(x, y), 1.0, blass);
+                }
+                x += 7.0;
+                i += 1;
+            }
+            p.circle_filled(Pos2::new(k, y), 4.5, weiss);
+        }
+        5 => {
+            rest(k + 5.0);
+            for teil in [1.0f32, 0.0] {
+                let f = |x: f32| {
+                    y + 3.5
+                        * an
+                        * glatt(((x - x0) / 9.0).min((k - 4.0 - x) / 9.0))
+                        * ((x - x0) / 20.0 * TAU - zeit * 4.4 - teil * PI).sin()
+                };
+                kurve(
+                    x0,
+                    k - 4.0,
+                    &f,
+                    if teil > 0.5 { 2.0 } else { 3.0 },
+                    akzent.gamma_multiply(if teil > 0.5 { 0.55 } else { 1.0 }),
+                );
+            }
+            p.rect_filled(Rect::from_center_size(Pos2::new(k, y), Vec2::new(3.0, 11.0)), 1.5, weiss);
+        }
+        6 => {
+            rest(k + 5.0);
+            let px = x0 + (k - x0) * ((zeit % 1.1) / 1.1);
+            let f = |x: f32| {
+                let u = (x - px) / 0.7;
+                y - an
+                    * (8.0 * (-((u + 2.0) / 1.6).powi(2)).exp()
+                        - 5.0 * (-((u - 2.5) / 1.7).powi(2)).exp()
+                        - 2.0 * (-((u - 12.0) / 4.0).powi(2)).exp())
+            };
+            kurve(x0, k - 4.0, &f, 2.4, akzent);
+            p.circle_filled(Pos2::new(k, y), 4.0, weiss);
+        }
+        _ => {
+            p.line_segment([Pos2::new(x0, y), Pos2::new(x1, y)], Stroke::new(3.0, blass));
+            p.line_segment([Pos2::new(x0, y), Pos2::new(k, y)], Stroke::new(3.0, akzent));
+        }
     }
 }
 

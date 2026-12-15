@@ -84,6 +84,8 @@ const AUSLOESER: f32 = 3.0; // Automatisch ausblenden: so dick ist der unsichtba
 pub const WM_CONFIG_NEU: u32 = WM_APP + 1;
 /// Eigene Nachricht vom Tray-Icon (Klick aufs Symbol neben der Uhr)
 pub const WM_TRAY: u32 = WM_APP + 2;
+/// Vom Player: er braucht am Rand mehr/weniger Platz → Dock neu ausrichten
+pub const WM_PLATZ: u32 = WM_APP + 4;
 /// Eigene Nachricht von Windows: "Vollbild-App gestartet/beendet" (wie bei der Taskleiste)
 const WM_APPBAR: u32 = WM_APP + 3;
 /// Windows-Nachricht "Maus hat das Fenster verlassen"
@@ -108,6 +110,8 @@ const TIMER_ICONS: usize = 14;
 const TIMER_PAPIERKORB: usize = 15;
 /// Fenster-Wahl mit Pfeiltasten/Mausrad: 0,65 s nach dem letzten Druck wird geöffnet
 const TIMER_WAHL: usize = 16;
+/// Kurz nach einem HDR-Klick: Stand der HDR-Schalter nochmal lesen
+const TIMER_HDR: usize = 17;
 /// So lange (Sekunden) muss die Maus auf einem Icon ruhen, bis das Namensschild erscheint
 const TIPP_VERZOEGERUNG: f32 = 0.35;
 
@@ -137,11 +141,12 @@ struct DockApp {
     wird_entfernt: bool,
     rect: Option<Rechteck>, // wo es zuletzt gemalt wurde (Dock-Koordinaten u/w)
 
-    ziel: Ziel,      // woran wir erkennen, ob die App läuft
-    laeuft: bool,    // läuft sie gerade?
-    fenster: u8,     // so viele Fenster hat sie offen (höchstens 3)
-    minimiert: bool, // alle ihre Fenster sind minimiert
-    punkt: Feder,    // Punkt unter dem Icon (0 = weg, 1 = da)
+    ziel: Ziel,           // woran wir erkennen, ob die App läuft
+    laeuft: bool,         // läuft sie gerade?
+    fenster: u8,          // so viele Fenster hat sie offen (höchstens 3)
+    minimiert: bool,      // alle ihre Fenster sind minimiert
+    hdr_an: Option<bool>, // HDR-Schalter: zuletzt gezeigter Stand
+    punkt: Feder,         // Punkt unter dem Icon (0 = weg, 1 = da)
 
     // Einstellbare Animationen (effekte.rs)
     hoch: Feder,            // beim Drüberfahren angehoben (Pixel)
@@ -173,6 +178,7 @@ impl DockApp {
             laeuft: false,
             fenster: 0,
             minimiert: false,
+            hdr_an: None,
             punkt: Feder::neu(0.0),
             hoch: Feder::neu(0.0),
             glanz: Feder::neu(0.0),
@@ -346,7 +352,8 @@ impl Dock {
 /// Alles zusammen: Steuerfenster + alle Docks
 struct Zustand {
     allgemein: Allgemein,
-    vollbild: Option<String>, // auf welchem Bildschirm läuft gerade eine Vollbild-App?
+    hdr_automatik: crate::hdr::Automatik, // HDR automatisch für bestimmte Programme
+    vollbild: Option<String>,             // auf welchem Bildschirm läuft gerade eine Vollbild-App?
     docks: Vec<Dock>,
     namen: Vec<(u32, String)>, // Dock-Namen (nur zum Speichern)
     alle_sichtbar: bool,
@@ -476,6 +483,7 @@ pub fn starte() -> Result<(), String> {
         ZUSTAND.with(|z| {
             *z.borrow_mut() = Some(Zustand {
                 allgemein: Allgemein::default(),
+                hdr_automatik: Default::default(),
                 vollbild: None,
                 docks: Vec::new(),
                 namen: Vec::new(),
@@ -490,6 +498,7 @@ pub fn starte() -> Result<(), String> {
             SHELLHOOK.with(|s| s.set(RegisterWindowMessageW(w!("SHELLHOOK"))));
         }
         tipp::klasse_anmelden();
+        crate::player::klasse_anmelden();
         crate::fensterbild::klasse_anmelden();
         dunkle_menues();
 
@@ -723,7 +732,9 @@ fn config_neu_laden(erster_start: bool) {
                 .into_iter()
                 .map(|eintrag| match alte_apps.iter().position(|a| a.eintrag.pfad == eintrag.pfad) {
                     Some(i) => {
-                        let mut app = alte_apps.swap_remove(i);
+                        // remove statt swap_remove: Reihenfolge bleibt → gleiche Einträge (mehrere
+                        // Trennlinien!) bekommen jeweils ihren eigenen alten Platz statt einen fremden
+                        let mut app = alte_apps.remove(i);
                         app.eintrag = eintrag;
                         app
                     }
@@ -747,6 +758,9 @@ fn config_neu_laden(erster_start: bool) {
         }
 
         sichtbarkeit_anwenden(z, true);
+        // Player an sein Dock hängen (oder aus) — nur Docks, die es noch gibt
+        let player = z.allgemein.player.clone().filter(|p| z.docks.iter().any(|d| d.id == p.dock));
+        crate::player::einrichten(player);
 
         // Laufende Apps gleich neu prüfen (neue Icons sollen ihren Punkt bekommen)
         bald_pruefen();
@@ -806,6 +820,26 @@ fn aufmerksamkeit(fenster: HWND) {
             }
         }
     });
+}
+
+/// Automatisch-HDR: Programm gestartet → HDR an, beendet → wieder aus
+fn hdr_automatik() {
+    let geschaltet = mit_zustand(|z| {
+        if z.allgemein.hdr_programme.is_empty() && z.hdr_automatik.leer() {
+            return false;
+        }
+        let prozesse = laufend::laufende_prozesse();
+        let vorher = z.hdr_automatik.leer();
+        z.hdr_automatik.pruefen(&z.allgemein.hdr_programme, |pfad| {
+            let pfad = pfad.to_lowercase();
+            prozesse.iter().any(|p| laufend::exe_passt(&pfad, p))
+        });
+        vorher != z.hdr_automatik.leer()
+    });
+    if geschaltet == Some(true) {
+        hdr_icons_neu();
+        unsafe { SetTimer(STEUER.with(|s| s.get()), TIMER_HDR, 1500, None) };
+    }
 }
 
 /// In Kürze prüfen, welche Apps laufen (z. B. nachdem ein neues Icon dazugekommen ist)

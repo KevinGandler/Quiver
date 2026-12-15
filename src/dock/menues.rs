@@ -57,6 +57,7 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
     const ERZWINGEN: usize = 15;
     const DESKTOP_DAZU: usize = 16;
     const SPERREN: usize = 17;
+    const HDR_DAZU: usize = 300; // öffnet das Monitor-Menü (darin 301, 302 …)
     const ZULETZT: usize = 100; // 100, 101 … = zuletzt geöffnete Dateien
 
     // Was liegt unter der Maus? (und läuft die App gerade?)
@@ -86,6 +87,19 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
     let hat_desktop =
         mit_dock(fenster, |d| d.apps.iter().any(|a| a.eintrag.ist_desktop() && !a.wird_entfernt)).unwrap_or(true);
     let gesperrt = mit_dock(fenster, |d| d.e.gesperrt).unwrap_or(false);
+    // HDR-Schalter, die noch nicht im Dock sind: für alle Monitore (ab 2) und für jeden einzeln
+    let hdr_optionen: Vec<(String, AppEintrag)> = if treffer.is_none() {
+        let monitore = crate::hdr::monitore();
+        let vorhanden: Vec<String> =
+            mit_dock(fenster, |d| d.apps.iter().map(|a| a.eintrag.pfad.clone()).collect()).unwrap_or_default();
+        let alle = (monitore.len() > 1).then(|| (tr("Alle Monitore").to_string(), AppEintrag::hdr(None, "")));
+        alle.into_iter()
+            .chain(monitore.iter().map(|m| (m.name.clone(), AppEintrag::hdr(Some(&m.kennung), &m.name))))
+            .filter(|(_, e)| !vorhanden.contains(&e.pfad))
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     let mut eintraege: Vec<(usize, String)> = Vec::new();
     match &treffer {
@@ -146,11 +160,16 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
             if !hat_desktop {
                 eintraege.push((DESKTOP_DAZU, tr("„Desktop anzeigen“ hinzufügen").into()));
             }
+            if !hdr_optionen.is_empty() {
+                eintraege.push((HDR_DAZU, tr("HDR-Schalter hinzufügen …").into()));
+            }
         }
     }
     // Gesperrt: nichts anbieten, was Icons hinzufügt oder entfernt
     if gesperrt {
-        eintraege.retain(|(id, _)| ![ENTFERNEN, TRENNER_EINFUEGEN, PAPIERKORB_DAZU, DESKTOP_DAZU].contains(id));
+        eintraege.retain(|(id, _)| {
+            ![ENTFERNEN, TRENNER_EINFUEGEN, PAPIERKORB_DAZU, DESKTOP_DAZU].contains(id) && *id < HDR_DAZU
+        });
     }
     eintraege.push((0, String::new()));
     eintraege.push((SPERREN, if gesperrt { tr("Dock entsperren") } else { tr("Dock sperren") }.into()));
@@ -222,24 +241,20 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
             speichern(z);
         })
         .unwrap_or(()),
+        // Zweites Menü: für welchen Monitor?
+        (HDR_DAZU, None) => {
+            let liste: Vec<(usize, String)> =
+                hdr_optionen.iter().enumerate().map(|(n, (name, _))| (HDR_DAZU + 1 + n, name.clone())).collect();
+            let wahl = menue_zeigen(&stil_fuer(Some(fenster)), &liste);
+            if let Some((_, eintrag)) = hdr_optionen.into_iter().nth(wahl.wrapping_sub(HDR_DAZU + 1)) {
+                neues_spezial_icon(fenster, eintrag);
+            }
+        }
         (PAPIERKORB_DAZU | DESKTOP_DAZU, _) => {
-            mit_zustand(|z| {
-                let Some(i) = z.docks.iter().position(|d| d.fenster == fenster) else { return };
-                let platz = lage::max_icons(z.docks[i].kante, &z.docks[i].e, &umfeld_fuer(z, i));
-                let dock = &mut z.docks[i];
-                if dock.apps.iter().filter(|a| !a.wird_entfernt).count() >= platz {
-                    dock.wackeln = Some(Instant::now()); // voll
-                    dock.wecken();
-                    return;
-                }
-                let eintrag = if auswahl == DESKTOP_DAZU { AppEintrag::desktop() } else { AppEintrag::papierkorb() };
-                let vorlage = icons::lade_fuer(&eintrag);
-                dock.apps.push(DockApp::neu(eintrag, vorlage, false));
-                dock.skaliert_fuer = 0.0;
-                dock.neu_ordnen = true;
-                dock.wecken();
-                speichern(z);
-            });
+            neues_spezial_icon(
+                fenster,
+                if auswahl == DESKTOP_DAZU { AppEintrag::desktop() } else { AppEintrag::papierkorb() },
+            );
             papierkorb::bald_pruefen();
         }
         (IM_EXPLORER, Some((_, e, _))) => {
@@ -332,3 +347,23 @@ pub(super) unsafe fn tray_menue(steuer: HWND) {
 // ═══════════════════════════════════════════════════════════════
 //  Nachrichten von Windows
 // ═══════════════════════════════════════════════════════════════
+
+/// Papierkorb, "Desktop anzeigen" oder HDR-Schalter ans Ende des Docks (wackelt, wenn es voll ist)
+fn neues_spezial_icon(fenster: HWND, eintrag: AppEintrag) {
+    mit_zustand(|z| {
+        let Some(i) = z.docks.iter().position(|d| d.fenster == fenster) else { return };
+        let platz = lage::max_icons(z.docks[i].kante, &z.docks[i].e, &umfeld_fuer(z, i));
+        let dock = &mut z.docks[i];
+        if dock.apps.iter().filter(|a| !a.wird_entfernt).count() >= platz {
+            dock.wackeln = Some(Instant::now()); // voll
+            dock.wecken();
+            return;
+        }
+        let vorlage = icons::lade_fuer(&eintrag);
+        dock.apps.push(DockApp::neu(eintrag, vorlage, false));
+        dock.skaliert_fuer = 0.0;
+        dock.neu_ordnen = true;
+        dock.wecken();
+        speichern(z);
+    });
+}

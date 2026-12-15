@@ -17,7 +17,7 @@ impl EinstellungsApp {
         b::rollbereich(ui, "info", |ui| self.info_inhalt(ui));
     }
 
-    fn info_inhalt(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn info_inhalt(&mut self, ui: &mut egui::Ui) {
         let stand = self.update_stand();
         let installation = self.installation_stand();
         let mut pruefen = false;
@@ -105,7 +105,7 @@ impl EinstellungsApp {
         b::gruppe(ui, tr("Updates"), |g| {
             g.schalter(
                 tr("Automatisch nach Updates suchen"),
-                tr("Bei jedem Start von Quiver — ein Update erscheint dann oben rechts"),
+                tr("Bei jedem Start"),
                 &mut self.config.allgemein.update_pruefen,
             );
         });

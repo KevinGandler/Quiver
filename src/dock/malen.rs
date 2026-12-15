@@ -1,6 +1,7 @@
 // dock/malen.rs — Ein Bild vom Dock malen: Icons anordnen, Animationen, Hintergrund, Trennlinien, Puffer.
 
 use super::*;
+use crate::sprache::tr;
 
 /// Grund-Layout ohne Zoom: Mitte jedes Eintrags entlang des Docks.
 /// (Trennlinien sind schmaler als Icons.)
@@ -89,6 +90,8 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
 
     // Wo soll das Dock sitzen? (Position entlang der Kante + Abstand zum Rand)
     let (ziel_mitte, ziel_abstand) = lage::mitte_und_abstand(dock.kante, dock.position, &dock.e, anzahl, umfeld);
+    // Sitzt der Musik-Player zwischen Dock und Rand, rückt das Dock um seine Dicke nach innen
+    let ziel_abstand = ziel_abstand + crate::player::rand_platz(dock.id);
     if !dock.lage_bereit {
         dock.lage_u = Feder::neu(ziel_mitte);
         dock.lage_w = Feder::neu(ziel_abstand);
@@ -120,7 +123,7 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
         dock.weg_ab = None;
         0.0
     } else {
-        let mut maus_dran = maus_haelt_dock(dock, mu, mw);
+        let mut maus_dran = maus_haelt_dock(dock, mu, mw) || crate::player::maus_drauf(dock.id);
         // Einblende-Verzögerung: Maus muss eine Weile am Rand bleiben, bis das Dock herauskommt
         if maus_dran && dock.versteckt.wert > 0.5 {
             let seit = *dock.am_rand_seit.get_or_insert(jetzt);
@@ -397,7 +400,12 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
     let zeigen = dock
         .hover_seit
         .filter(|_| dock.e.namen_zeigen && !vorschau_offen && (schon_sichtbar || gewartet >= TIPP_VERZOEGERUNG));
-    match zeigen.and_then(|(k, _)| dock.apps.get(k).and_then(|app| app.rect.map(|r| (app.eintrag.name.clone(), r)))) {
+    // HDR-Schalter: im Namensschild steht dazu, ob HDR gerade an oder aus ist
+    let name_von = |app: &DockApp| match app.hdr_an {
+        Some(an) => format!("{} · {}", app.eintrag.name, if an { tr("an") } else { tr("aus") }),
+        None => app.eintrag.name.clone(),
+    };
+    match zeigen.and_then(|(k, _)| dock.apps.get(k).and_then(|app| app.rect.map(|r| (name_von(app), r)))) {
         Some((name, r)) => {
             let anker = achse.zu_bildschirm(r);
             let stil = Stil::von(&dock.e);
@@ -425,6 +433,21 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
 
     // ── Malen ──────────────────────────────────────────────
     zeichnen(dock, &achse, g, kante, ausloeser, an);
+
+    // Musik-Player hängt an diesem Dock? Dann ihm sagen, wo das Dock gerade ist
+    if crate::player::gehoert(dock.id) {
+        crate::player::dock_lage(crate::player::Lage {
+            dock: dock.id,
+            fenster: dock.fenster,
+            rect: dock.bg_schirm,
+            kante: dock.kante,
+            s: dock.skalierung,
+            deck: if dock.zeigen { dock.sicht.wert * (1.0 - draussen.min(1.0)) } else { 0.0 },
+            oben: !dock.nur_desktop,
+            bereich: achse.bereich,
+            e: dock.e.clone(),
+        });
+    }
 
     // Fertig ausgeblendet → Fenster verstecken, Speicher frei, schlafen
     if !dock.zeigen && dock.sicht.wert <= 0.0 {

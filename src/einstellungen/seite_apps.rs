@@ -186,8 +186,9 @@ impl EinstellungsApp {
             _ => {}
         }
 
-        // Rückgängig (nur für dieses Dock)
-        if let Some((dock_id, _, e)) = &self.apps.entfernt {
+        // Rückgängig (nur für dieses Dock) — und die Knöpfe darunter nicht in der Suche
+        let suche = super::suche::aktiv();
+        if let Some((dock_id, _, e)) = self.apps.entfernt.as_ref().filter(|_| !suche) {
             if *dock_id == id {
                 let text = if e.ist_trenner() {
                     tr("Trennlinie entfernt").to_string()
@@ -212,23 +213,25 @@ impl EinstellungsApp {
         let mut aus_startmenue = false;
         let mut datei = false;
         let mut trenner = false;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = A2;
-            aus_startmenue = b::knopf(ui, tr("App hinzufügen …"), Art::Primaer).clicked();
-            datei = b::knopf(ui, tr("Programm oder Datei …"), Art::Normal).clicked();
-            trenner = b::knopf(ui, tr("Trennlinie"), Art::Normal).clicked();
-        });
-        ui.add_space(A2);
-        let belegt = self.config.docks[i].apps.len();
-        b::hinweis(
-            ui,
-            &trf(
-                "Belegt: {anzahl} von höchstens {max} Icons auf diesem Bildschirm",
-                &[("anzahl", &belegt), ("max", &max)],
-            ),
-            t::TEXT_3,
-        );
-        ui.add_space(A5);
+        if !suche {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = A2;
+                aus_startmenue = b::knopf(ui, tr("App hinzufügen …"), Art::Primaer).clicked();
+                datei = b::knopf(ui, tr("Programm oder Datei …"), Art::Normal).clicked();
+                trenner = b::knopf(ui, tr("Trennlinie"), Art::Normal).clicked();
+            });
+            ui.add_space(A2);
+            let belegt = self.config.docks[i].apps.len();
+            b::hinweis(
+                ui,
+                &trf(
+                    "Belegt: {anzahl} von höchstens {max} Icons auf diesem Bildschirm",
+                    &[("anzahl", &belegt), ("max", &max)],
+                ),
+                t::TEXT_3,
+            );
+            ui.add_space(A5);
+        }
         if aus_startmenue {
             self.auswahl_oeffnen(&ctx);
         }
@@ -246,11 +249,7 @@ impl EinstellungsApp {
         let vorher = self.config.docks[i].apps.iter().any(|a| a.ist_papierkorb());
         let mut an = vorher;
         b::gruppe(ui, tr("Papierkorb"), |g| {
-            g.schalter(
-                tr("Papierkorb im Dock"),
-                tr("Dateien draufziehen legt sie in den Papierkorb · Rechtsklick leert ihn"),
-                &mut an,
-            );
+            g.schalter(tr("Papierkorb im Dock"), tr("Rechtsklick auf das Icon leert ihn"), &mut an);
         });
         if an && !vorher {
             self.app_hinzufuegen(jetzt, AppEintrag::papierkorb());

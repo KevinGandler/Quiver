@@ -39,6 +39,17 @@ pub const TRENNER: &str = "---";
 pub const PAPIERKORB: &str = "shell:RecycleBinFolder";
 /// "Desktop anzeigen" (wie Win+D): Windows schaltet beim Öffnen dieser Adresse den Desktop um
 pub const DESKTOP: &str = "shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}";
+/// HDR-Schalter: "quiver:hdr" = alle Monitore, "quiver:hdr:<Geräte-Pfad>" = ein Monitor
+pub const HDR: &str = "quiver:hdr";
+
+/// Ist `pfad` ein HDR-Schalter? `Some(None)` = für alle Monitore, `Some(Some(kennung))` = für einen
+pub fn hdr_ziel(pfad: &str) -> Option<Option<&str>> {
+    let rest = pfad.strip_prefix(HDR)?;
+    if rest.is_empty() {
+        return Some(None);
+    }
+    rest.strip_prefix(':').map(Some)
+}
 
 impl AppEintrag {
     pub fn trenner() -> Self {
@@ -55,6 +66,13 @@ impl AppEintrag {
     }
     pub fn desktop() -> Self {
         AppEintrag { name: tr("Desktop anzeigen").into(), pfad: DESKTOP.into(), icon: None }
+    }
+    pub fn hdr(kennung: Option<&str>, monitor: &str) -> Self {
+        let (pfad, name) = match kennung {
+            Some(k) => (format!("{HDR}:{k}"), format!("HDR – {monitor}")),
+            None => (HDR.to_string(), "HDR".to_string()),
+        };
+        AppEintrag { name, pfad, icon: None }
     }
     pub fn ist_desktop(&self) -> bool {
         self.pfad.eq_ignore_ascii_case(DESKTOP)
@@ -150,6 +168,10 @@ impl Default for Einstellungen {
     }
 }
 
+fn eins() -> u8 {
+    1
+}
+
 fn wahr() -> bool {
     true
 }
@@ -201,6 +223,12 @@ pub struct Allgemein {
     /// Klick auf eine App, die schon läuft: ihr Fenster nach vorne holen (nochmal = minimieren)
     /// statt sie ein zweites Mal zu starten — wie bei der Taskleiste
     pub fenster_wechseln: bool,
+    /// Musik-Player — an höchstens einem Dock (None = aus)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub player: Option<Player>,
+    /// HDR automatisch an, solange eines dieser Programme läuft (danach wieder aus)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hdr_programme: Vec<HdrProgramm>,
     /// Selbst gespeicherte Looks (erscheinen neben Dunkel, Glas & Co.)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub looks: Vec<EigenerLook>,
@@ -221,10 +249,34 @@ impl Default for Allgemein {
             update_pruefen: true,
             fenster_wechseln: true,
             looks: Vec::new(),
+            hdr_programme: Vec::new(),
+            player: None,
             animationen: crate::effekte::Animationen::default(),
             sprache: String::new(),
         }
     }
+}
+
+/// Der Musik-Player hängt an einem Dock — auf welcher Seite, und wann er zu sehen ist
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Player {
+    pub dock: u32,
+    #[serde(default)]
+    pub seite: Kante,
+    /// true = immer zeigen, false = nur solange Musik oder ein Video läuft
+    #[serde(default)]
+    pub immer: bool,
+    /// Fortschrittsleiste: 0 Gerade, 1 Welle, 2 Glanzlicht, 3 Spektrum, 4 Perlen, 5 Doppelhelix, 6 Herzschlag
+    #[serde(default = "eins")]
+    pub fortschritt: u8,
+}
+
+/// Automatisch-HDR: solange `pfad` (EXE) läuft, ist HDR an — auf `monitor` (Geräte-Pfad) oder allen
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct HdrProgramm {
+    pub pfad: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor: Option<String>,
 }
 
 /// Ein selbst gespeicherter Look: Name + die drei Farben (wie die fertigen Looks)
@@ -525,6 +577,16 @@ pub static APPDATA_SPERRE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hdr_schalter_erkennen() {
+        assert_eq!(hdr_ziel("quiver:hdr"), Some(None));
+        let einer = AppEintrag::hdr(Some(r"\\?\DISPLAY#MSI3CB0#5&1"), "MAG 341CQ X28");
+        assert_eq!(hdr_ziel(&einer.pfad), Some(Some(r"\\?\DISPLAY#MSI3CB0#5&1")));
+        assert_eq!(einer.name, "HDR – MAG 341CQ X28");
+        assert_eq!(hdr_ziel(r"C:\quiver:hdr.exe"), None);
+        assert_eq!(hdr_ziel("quiver:hdrx"), None);
+    }
 
     /// Kaputte oder fehlende Config: erst die Sicherung, sonst Standard — und dann nie überschreiben
     #[test]

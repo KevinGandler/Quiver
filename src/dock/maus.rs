@@ -197,19 +197,37 @@ pub(super) fn dock_verschieben(fenster: HWND, l: LPARAM) -> bool {
         let max = lage::max_abstand_einstellung(d.kante, &d.e, u);
         let abstand = (((v.start_abstand + (w1 - w0)) / s).round() as i32).clamp(0, max.max(0));
 
-        // Passt das, ohne ein anderes Dock zu überdecken?
-        let andere: Vec<Rechteck> = z
+        // Passt das, ohne ein anderes Dock oder den Musik-Player zu überdecken?
+        // (Ein Dock mit Player außen am Rand sitzt um dessen Platz weiter innen — das zählt mit.)
+        let mit_platz = |e: &crate::config::Einstellungen, id: u32, skal: f32| {
+            let mut e = e.clone();
+            e.abstand_unten += (crate::player::rand_platz(id) / skal).round() as i32;
+            e
+        };
+        let mut andere: Vec<Rechteck> = z
             .docks
             .iter()
             .enumerate()
             .filter(|(j, o)| *j != i && o.aktiv)
-            .map(|(j, o)| lage::rechteck(o.kante, o.position, &o.e, o.apps.len(), &umfelder[j]))
+            .map(|(j, o)| {
+                lage::rechteck(o.kante, o.position, &mit_platz(&o.e, o.id, o.skalierung), o.apps.len(), &umfelder[j])
+            })
             .collect();
+        let karte = crate::player::karten_lage();
+        if let Some((_, k)) = karte.filter(|(dock, _)| *dock != d.id) {
+            andere.push(k); // fremder Player
+        }
+        let jetzt = lage::rechteck(d.kante, d.position, &mit_platz(&d.e, d.id, s), n, u);
         let passt = |pos: f32, abst: i32| {
             let mut e = d.e.clone();
             e.abstand_unten = abst;
-            let r = lage::rechteck(d.kante, pos, &e, n, u);
-            !andere.iter().any(|o| lage::zu_nah(&r, o, s))
+            let r = lage::rechteck(d.kante, pos, &mit_platz(&e, d.id, s), n, u);
+            // Der eigene Player wandert mit dem Dock mit
+            let eigene_karte = karte.filter(|(dock, _)| *dock == d.id).map(|(_, k)| {
+                let ((rx, ry), (jx, jy)) = (r.mitte(), jetzt.mitte());
+                Rechteck { x: k.x + rx - jx, y: k.y + ry - jy, ..k }
+            });
+            !andere.iter().any(|o| lage::zu_nah(&r, o, s) || eigene_karte.is_some_and(|k| lage::zu_nah(&k, o, s)))
         };
         let (alt_pos, alt_abst) = (d.position, d.e.abstand_unten);
         let neu =
@@ -352,6 +370,12 @@ pub(super) unsafe fn maus_losgelassen(fenster: HWND, l: LPARAM) {
         });
     };
     match aktion {
+        Some(NachLoslassen::Starten(pfad)) if crate::config::hdr_ziel(&pfad).is_some() => {
+            crate::hdr::umschalten(crate::config::hdr_ziel(&pfad).flatten());
+            hdr_icons_neu();
+            // Windows braucht einen Moment zum Umschalten → gleich nochmal nachsehen
+            SetTimer(STEUER.with(|s| s.get()), TIMER_HDR, 1500, None);
+        }
         Some(NachLoslassen::Starten(pfad)) => {
             if !starte_app(&pfad) {
                 fehlgeschlagen(&pfad);
@@ -612,4 +636,35 @@ unsafe fn taste_senden(taste: u16) {
         e.Anonymous.ki.dwFlags = if k == 1 { KEYEVENTF_KEYUP } else { 0 };
     }
     SendInput(2, eingaben.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+}
+
+/// HDR-Schalter im Dock zeigen den aktuellen Stand (nach Klick, alle paar Sekunden und wenn Windows
+/// die Anzeige geändert hat) — neu gemalt wird nur, wenn sich etwas geändert hat
+pub(super) fn hdr_icons_neu() {
+    mit_zustand(|z| {
+        let monitore =
+            if z.docks.iter().any(|d| d.apps.iter().any(|a| crate::config::hdr_ziel(&a.eintrag.pfad).is_some())) {
+                crate::hdr::monitore()
+            } else {
+                return;
+            };
+        for dock in z.docks.iter_mut() {
+            let mut geaendert = false;
+            for app in dock.apps.iter_mut() {
+                let Some(kennung) = crate::config::hdr_ziel(&app.eintrag.pfad) else { continue };
+                let an = monitore.iter().any(|m| m.an && kennung.is_none_or(|k| m.kennung == k));
+                if app.hdr_an == Some(an) {
+                    continue;
+                }
+                app.hdr_an = Some(an);
+                app.gross = Some(crate::hdr::icon(an));
+                app.normal = None;
+                geaendert = true;
+            }
+            if geaendert {
+                dock.skaliert_fuer = 0.0;
+                dock.wecken();
+            }
+        }
+    });
 }

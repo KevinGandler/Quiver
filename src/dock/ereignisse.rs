@@ -39,6 +39,8 @@ pub(super) unsafe extern "system" fn steuer_ereignis(fenster: HWND, nachricht: u
         WM_TIMER if w == TIMER_LAUFEND => {
             KillTimer(fenster, TIMER_LAUFEND);
             laufend_aktualisieren();
+            // Programm gestartet/beendet → evtl. HDR schalten
+            hdr_automatik();
             // Alle 4 s nochmal nachsehen: Steam trägt "läuft" erst spät ein, und Programme im
             // Infobereich (Steam, Epic …) starten und enden ohne Fenster-Ereignis
             SetTimer(fenster, TIMER_STEAM, 4000, None);
@@ -127,8 +129,15 @@ pub(super) unsafe extern "system" fn steuer_ereignis(fenster: HWND, nachricht: u
             mit_zustand(papierkorb::pruefen);
             0
         }
+        WM_TIMER if w == TIMER_HDR => {
+            KillTimer(fenster, TIMER_HDR);
+            hdr_icons_neu();
+            0
+        }
         WM_TIMER if w == TIMER_STEAM => {
             laufend_aktualisieren(); // Timer läuft weiter (alle 4 s)
+            hdr_automatik();
+            hdr_icons_neu(); // HDR von außen umgeschaltet? (Windows-Einstellungen, Win+Alt+B)
             0
         }
         // Bildschirm-Auflösung oder Taskleiste geändert → alle Docks neu ausrichten
@@ -141,6 +150,7 @@ pub(super) unsafe extern "system" fn steuer_ereignis(fenster: HWND, nachricht: u
                 }
                 z.docks.iter_mut().for_each(|d| d.wecken());
             });
+            hdr_icons_neu(); // HDR evtl. von außen umgeschaltet (Einstellungen, Win+Alt+B)
             DefWindowProcW(fenster, nachricht, w, l)
         }
         WM_DESTROY => {
@@ -187,6 +197,10 @@ pub(super) unsafe extern "system" fn dock_ereignis(fenster: HWND, nachricht: u32
     match nachricht {
         WM_MOUSEMOVE => {
             maus_bewegt(fenster, l);
+            0
+        }
+        WM_PLATZ => {
+            mit_dock(fenster, |dock| dock.wecken());
             0
         }
         // Maus hat das Dock verlassen → aufwecken, damit die Icons zurückschrumpfen
