@@ -48,11 +48,14 @@ pub(super) fn sichtbarkeit_anwenden(z: &mut Zustand, ploppen: bool) {
             unsafe {
                 ShowWindow(dock.fenster, SW_HIDE);
             }
-            puffer_freigeben(dock);
+            dock.puffer = None;
             dock.tipp = None;
             dock.sicht = Feder::neu(0.0);
             dock.zeigen = false;
             dock.laeuft = false;
+            // Ohne weiteres Dock-Bild merken die Karten sonst nicht, dass es weg ist
+            crate::player::nachruecken();
+            crate::lautstaerke::wecken();
             continue;
         }
         dock.zeigen = soll;

@@ -90,8 +90,8 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
 
     // Wo soll das Dock sitzen? (Position entlang der Kante + Abstand zum Rand)
     let (ziel_mitte, ziel_abstand) = lage::mitte_und_abstand(dock.kante, dock.position, &dock.e, anzahl, umfeld);
-    // Sitzt der Musik-Player zwischen Dock und Rand, rückt das Dock um seine Dicke nach innen
-    let ziel_abstand = ziel_abstand + crate::player::rand_platz(dock.id);
+    // Sitzen Musik-Player oder Lautstärke zwischen Dock und Rand, rückt das Dock um deren Dicke nach innen
+    let ziel_abstand = ziel_abstand + super::karten_platz(dock.id);
     if !dock.lage_bereit {
         dock.lage_u = Feder::neu(ziel_mitte);
         dock.lage_w = Feder::neu(ziel_abstand);
@@ -123,7 +123,9 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
         dock.weg_ab = None;
         0.0
     } else {
-        let mut maus_dran = maus_haelt_dock(dock, mu, mw) || crate::player::maus_drauf(dock.id);
+        let mut maus_dran = maus_haelt_dock(dock, mu, mw)
+            || crate::player::maus_drauf(dock.id)
+            || crate::lautstaerke::maus_drauf(dock.id);
         // Einblende-Verzögerung: Maus muss eine Weile am Rand bleiben, bis das Dock herauskommt
         if maus_dran && dock.versteckt.wert > 0.5 {
             let seit = *dock.am_rand_seit.get_or_insert(jetzt);
@@ -391,6 +393,18 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
             crate::fensterbild::zeigen(&app.eintrag.pfad, &quellen, anker, dock.kante, dock.skalierung);
         }
     }
+    // Vorschau steht noch aus? Dann rechtzeitig wecken — bei stillstehender Maus tut das sonst niemand
+    if let Some((k, _)) = dock.hover_seit {
+        let rest = dock.e.vorschau_ms as f32 / 1000.0 - gewartet;
+        let steht_an = dock.e.fenster_vorschau
+            && dock.vorschau_pause != Some(k)
+            && dock.apps.get(k).is_some_and(|a| a.fenster > 0);
+        if steht_an && rest > 0.0 {
+            unsafe {
+                SetTimer(dock.fenster, TIMER_VORSCHAU, (rest * 1000.0).ceil() as u32, None);
+            }
+        }
+    }
     if dock.gedrueckt.is_some() || ziehen_aktiv {
         crate::fensterbild::schliessen(); // Klick oder Ziehen auf dem Icon → Vorschau stört nur
     }
@@ -434,9 +448,9 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
     // ── Malen ──────────────────────────────────────────────
     zeichnen(dock, &achse, g, kante, ausloeser, an);
 
-    // Musik-Player hängt an diesem Dock? Dann ihm sagen, wo das Dock gerade ist
-    if crate::player::gehoert(dock.id) {
-        crate::player::dock_lage(crate::player::Lage {
+    // Musik-Player oder Lautstärke hängen an diesem Dock? Dann ihnen sagen, wo das Dock gerade ist
+    if crate::player::gehoert(dock.id) || crate::lautstaerke::gehoert(dock.id) {
+        let lage = crate::player::Lage {
             dock: dock.id,
             fenster: dock.fenster,
             rect: dock.bg_schirm,
@@ -446,7 +460,10 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
             oben: !dock.nur_desktop,
             bereich: achse.bereich,
             e: dock.e.clone(),
-        });
+        };
+        // Reihenfolge wichtig: Der Player richtet sich nach der Lautstärke
+        crate::lautstaerke::dock_lage(lage.clone());
+        crate::player::dock_lage(lage);
     }
 
     // Fertig ausgeblendet → Fenster verstecken, Speicher frei, schlafen
@@ -454,7 +471,7 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
         unsafe {
             ShowWindow(dock.fenster, SW_HIDE);
         }
-        puffer_freigeben(dock);
+        dock.puffer = None;
         dock.tipp = None;
         dock.laeuft = false;
         return;
@@ -467,7 +484,7 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
     // Alles steht still → Mal-Puffer freigeben. Windows hat das fertige Bild schon,
     // das Dock bleibt also sichtbar. Beim nächsten Bewegen wird ein neuer Puffer angelegt.
     if !dock.laeuft {
-        puffer_freigeben(dock);
+        dock.puffer = None;
     }
 
     // Automatisch ausblenden: Solange das Dock draußen ist, alle ¼ Sekunde kurz nachsehen, ob
@@ -532,9 +549,10 @@ pub(super) fn zeichnen(dock: &mut Dock, achse: &Achse, g: f32, kante: f32, auslo
     if !puffer_bereit(dock, breite, hoehe) {
         return;
     }
-    let puffer = dock.puffer.as_ref().unwrap();
-    let pixel = unsafe { std::slice::from_raw_parts_mut(puffer.pixel, (puffer.breite * puffer.hoehe) as usize) };
-    let mut l = Leinwand { pixel, breite: puffer.breite, hoehe: puffer.hoehe };
+    let innen = dock.innen_px(); // vorher, solange `dock` noch nicht teilweise ausgeliehen ist
+    let puffer = dock.puffer.as_mut().unwrap();
+    let (pb, ph) = (puffer.breite, puffer.hoehe);
+    let mut l = Leinwand { pixel: puffer.pixel_mut(), breite: pb, hoehe: ph };
     l.leeren_bis(breite, hoehe); // nur den Teil leeren, den wir gleich benutzen
 
     // Dock-Koordinaten → Fenster-Pixel
@@ -607,8 +625,7 @@ pub(super) fn zeichnen(dock: &mut Dock, achse: &Achse, g: f32, kante: f32, auslo
         if let Some(app) = dock.apps.get(z.index) {
             // So groß wie sein Platz gerade (mit Vergrößerung), ein kleines bisschen größer = "angehoben"
             let groesse = g * app.zoom.wert.max(1.0) * 1.04;
-            let r =
-                Rechteck { x: z.u.wert - groesse / 2.0, y: kante + dock.innen_px() + g * 0.12, b: groesse, h: groesse };
+            let r = Rechteck { x: z.u.wert - groesse / 2.0, y: kante + innen + g * 0.12, b: groesse, h: groesse };
             // über einem anderen Dock nur halb verblassen (es wird ja verschoben, nicht gelöscht)
             let verblassen = if z.ziel_dock.is_some() { 0.45 } else { 0.7 };
             if app.eintrag.ist_trenner() {
@@ -642,7 +659,17 @@ pub(super) fn zeichnen(dock: &mut Dock, achse: &Achse, g: f32, kante: f32, auslo
             SourceConstantAlpha: (dock.sicht.wert.clamp(0.0, 1.0) * 255.0).round() as u8,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
-        UpdateLayeredWindow(dock.fenster, bildschirm, &position, &groesse, puffer.dc, &quelle, 0, &mischung, ULW_ALPHA);
+        UpdateLayeredWindow(
+            dock.fenster,
+            bildschirm,
+            &position,
+            &groesse,
+            puffer.dc(),
+            &quelle,
+            0,
+            &mischung,
+            ULW_ALPHA,
+        );
         ReleaseDC(null_mut(), bildschirm);
     }
     dock.fenster_pos = (fenster_x, fenster_y);
@@ -838,45 +865,9 @@ pub(super) fn puffer_bereit(dock: &mut Dock, breite: i32, hoehe: i32) -> bool {
     // etwas Reserve, damit kleine Größenänderungen (Welle) keinen neuen Puffer brauchen
     let breite = (breite + 96) / 32 * 32;
     let hoehe = (hoehe + 16) / 16 * 16;
-    puffer_freigeben(dock);
-    unsafe {
-        let mut info: BITMAPINFO = std::mem::zeroed();
-        info.bmiHeader = BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: breite,
-            biHeight: -hoehe, // negativ = Zeile 0 ist oben
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB,
-            biSizeImage: 0,
-            biXPelsPerMeter: 0,
-            biYPelsPerMeter: 0,
-            biClrUsed: 0,
-            biClrImportant: 0,
-        };
-        let bildschirm = GetDC(null_mut());
-        let dc = CreateCompatibleDC(bildschirm);
-        ReleaseDC(null_mut(), bildschirm);
-        let mut zeiger: *mut c_void = null_mut();
-        let bild = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut zeiger, null_mut(), 0);
-        if bild.is_null() || zeiger.is_null() {
-            DeleteDC(dc);
-            return false;
-        }
-        let altes = SelectObject(dc, bild);
-        dock.puffer = Some(Puffer { dc, bild, altes, pixel: zeiger as *mut u32, breite, hoehe });
-    }
-    true
-}
-
-pub(super) fn puffer_freigeben(dock: &mut Dock) {
-    if let Some(p) = dock.puffer.take() {
-        unsafe {
-            SelectObject(p.dc, p.altes);
-            DeleteObject(p.bild);
-            DeleteDC(p.dc);
-        }
-    }
+    dock.puffer = None; // erst den alten freigeben
+    dock.puffer = Bild::neu(breite, hoehe);
+    dock.puffer.is_some()
 }
 
 // ═══════════════════════════════════════════════════════════════

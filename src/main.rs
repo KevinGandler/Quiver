@@ -11,6 +11,7 @@ mod effekte; // einstellbare Animationen + Formen (Trennlinie, Lauf-Anzeige) fü
 mod fensterbild; // Vorschau der offenen Fenster beim Drüberfahren
 mod hdr; // HDR der Monitore ein-/ausschalten (HDR-Schalter im Dock)
 mod lage; // Wo sitzt ein Dock? Bildschirme, Position, Größe
+mod lautstaerke; // Lautstärke-Regler: kleine Karte neben einem Dock
 mod medien; // Was Windows gerade abspielt (Titel, Cover, Position) + Pause/Weiter/Zurück
 mod menue; // dunkle Rechtsklick-Menüs
 mod player; // Musik-Player: eigene Karte neben einem Dock
@@ -34,6 +35,7 @@ mod sprache; // Übersetzungen (Texte im Code sind deutsch, sprachen/*.toml übe
 // Windows-Anbindung
 mod autostart; // Autostart an/aus
 mod installation; // Eintrag in "Apps & Features", Deinstallieren
+mod ton; // Lautstärke von Windows lesen und einstellen
 mod tray; // Symbol neben der Uhr
 mod update; // nach Updates schauen und installieren
 
@@ -133,7 +135,7 @@ fn main() {
     unsafe {
         let mut nachricht: MSG = std::mem::zeroed();
         loop {
-            if dock::braucht_bild() || player::braucht_bild() {
+            if dock::braucht_bild() || player::braucht_bild() || lautstaerke::braucht_bild() {
                 while PeekMessageW(&mut nachricht, null_mut(), 0, 0, PM_REMOVE) != 0 {
                     if nachricht.message == WM_QUIT {
                         return;
@@ -143,6 +145,7 @@ fn main() {
                 }
                 dock::naechstes_bild();
                 player::bild();
+                lautstaerke::bild(); // nach dem Player: reiht sich dahinter ein
                 if DwmFlush() < 0 {
                     std::thread::sleep(std::time::Duration::from_millis(8)); // Notlösung ohne DWM
                 }

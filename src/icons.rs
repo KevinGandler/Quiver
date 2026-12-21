@@ -29,7 +29,7 @@ pub struct Icon {
 }
 
 /// Text für Windows umwandeln (Windows will UTF-16 mit einer 0 am Ende)
-fn breit(text: &str) -> Vec<u16> {
+pub fn breit(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 

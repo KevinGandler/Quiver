@@ -3,17 +3,18 @@
 // Oben die Live-Vorschau (das gerade gewählte Dock) — darin kann man drüberfahren und klicken.
 // Darunter:
 //   - Formen: Trennlinie und Anzeige für laufende Apps (je 6 zum Anklicken)
-//   - 10 Animationen, je 6 Varianten + Tempo (+ Stärke). Ein Klick auf eine Variante führt sie
-//     sofort in der Vorschau vor.
+//   - 10 Animationen, je 6 Varianten als bewegte Kacheln (rechnen mit effekte.rs wie das Dock)
+//     + Tempo (+ Stärke). Ein Klick auf eine Variante führt sie sofort in der Vorschau vor.
 // Farben passen sich immer dem Look des jeweiligen Docks an.
 
 use super::bausteine::{self as b, Art};
 use super::symbole;
 use super::thema::{self as t, A1, A2, A3};
-use super::vorschau::Vorfuehrung;
+use super::vorschau::{rechnung, Vorfuehrung};
 use super::EinstellungsApp;
+use crate::anim::{self, Feder};
 use crate::dock::Stil;
-use crate::effekte::{self, Animationen, Effekt, Gruppe};
+use crate::effekte::{self, Animationen, Effekt, Gruppe, Verformung};
 use crate::sprache::{tr, trf};
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
@@ -56,7 +57,7 @@ impl EinstellungsApp {
         b::hinweis(
             ui,
             &trf("Vorschau von „{name}“ — drüberfahren, Icon anklicken oder eine Variante wählen", &[("name", &name)]),
-            t::TEXT_3,
+            t::text_3(),
         );
         ui.add_space(A3);
 
@@ -74,7 +75,7 @@ impl EinstellungsApp {
         // ── Formen ──────────────────────────────────────────
         b::gruppe(ui, tr("Formen"), |g| {
             g.frei_mit(tr("Trennlinie"), |ui| {
-                ui.label(egui::RichText::new(tr("Trennlinie")).size(t::S_ZEILE).color(t::TEXT));
+                ui.label(egui::RichText::new(tr("Trennlinie")).size(t::S_ZEILE).color(t::text()));
                 if let Some(neu) = form_kacheln(ui, "trennlinie", &effekte::TRENNLINIEN, an.trennlinie, |p, r, form| {
                     trenner_bild(p, r, form, &e)
                 }) {
@@ -82,7 +83,7 @@ impl EinstellungsApp {
                 }
             });
             g.frei_mit(tr("Anzeige für laufende Apps"), |ui| {
-                ui.label(egui::RichText::new(tr("Anzeige für laufende Apps")).size(t::S_ZEILE).color(t::TEXT));
+                ui.label(egui::RichText::new(tr("Anzeige für laufende Apps")).size(t::S_ZEILE).color(t::text()));
                 if let Some(neu) = form_kacheln(ui, "punkt", &effekte::PUNKTE, an.punkt, |p, r, form| {
                     punkt_bild(p, r, form, &e, &stil)
                 }) {
@@ -95,10 +96,12 @@ impl EinstellungsApp {
         // ── Die 10 Animationen ──────────────────────────────
         if !super::suche::aktiv() {
             ui.add(egui::Label::new(
-                egui::RichText::new(tr("Bewegung")).font(t::fett(t::S_ABSCHNITT)).color(t::TEXT_2),
+                egui::RichText::new(tr("Bewegung")).font(t::fett(t::S_ABSCHNITT)).color(t::text_2()),
             ));
             ui.add_space(A1);
         }
+        let alle = *an; // Kacheln brauchen auch die anderen Effekte (Lauf-Form, "Hinzufügen")
+        let zeit = ui.input(|i| i.time);
         for (gruppe, effekt, vorfuehrung) in gruppen(an) {
             let aktuell = tr(gruppe.namen[effekt.stil() as usize]);
             let hinweis = if effekt.tempo != 1.0 || effekt.staerke != 1.0 {
@@ -109,8 +112,15 @@ impl EinstellungsApp {
             let id = egui::Id::unique(("anim", gruppe.titel));
             b::aufklappbar_mit_abstand(ui, id, tr(gruppe.titel), &hinweis, A2, |g| {
                 g.frei(|ui| {
-                    b::hinweis(ui, tr(gruppe.hinweis), t::TEXT_2);
-                    if let Some(neu) = varianten(ui, gruppe.titel, &gruppe.namen, effekt.stil()) {
+                    b::hinweis(ui, tr(gruppe.hinweis), t::text_2());
+                    let basis = *effekt;
+                    if let Some(neu) = form_kacheln(ui, gruppe.titel, &gruppe.namen, basis.stil(), |p, r, variante| {
+                        let demo = Effekt { stil: variante, ..basis };
+                        demo_bild(p, r, vorfuehrung, demo, &alle, &e, &stil, zeit);
+                        if p.clip_rect().intersects(r) {
+                            p.ctx().request_repaint();
+                        }
+                    }) {
                         effekt.stil = neu;
                         vorfuehren = Some(vorfuehrung);
                     }
@@ -159,50 +169,7 @@ impl EinstellungsApp {
     }
 }
 
-/// Die 6 Varianten als Chips (brechen bei schmalem Fenster um). Gibt die neu gewählte zurück.
-fn varianten(ui: &mut egui::Ui, id: &str, namen: &[&'static str; 6], aktuell: u8) -> Option<u8> {
-    let schrift = t::normal(13.0);
-    let breite = ui.available_width();
-    let groessen: Vec<Vec2> = namen
-        .iter()
-        .map(|n| {
-            Vec2::new(ui.painter().layout_no_wrap(tr(n).to_string(), schrift.clone(), t::TEXT).size().x + 26.0, 30.0)
-        })
-        .collect();
-    // Zeilen bilden
-    let mut plaetze = Vec::new();
-    let (mut x, mut y) = (0.0, 0.0);
-    for g in &groessen {
-        if x > 0.0 && x + g.x > breite {
-            x = 0.0;
-            y += g.y + A2;
-        }
-        plaetze.push(Rect::from_min_size(Pos2::new(x, y), *g));
-        x += g.x + A2;
-    }
-    let hoehe = y + 30.0;
-    let (rahmen, _) = ui.allocate_exact_size(Vec2::new(breite, hoehe), Sense::hover());
-    let mut gewaehlt = None;
-    for (k, (platz, name)) in plaetze.iter().zip(namen).enumerate() {
-        let r = platz.translate(rahmen.min.to_vec2());
-        let a = ui.interact(r, egui::Id::unique(("variante", id, k)), Sense::click());
-        let an = k as u8 == aktuell;
-        let h = b::hover_anim(ui.ctx(), a.id, a.hovered() && !an);
-        let p = ui.painter();
-        let grund = if an { t::deckkraft(t::AKZENT, 0.22) } else { t::mische(t::FELD, t::STEUER, 0.5 + 0.5 * h) };
-        p.rect_filled(r, CornerRadius::same(t::R_MITTEL), grund);
-        let rand = if an { t::AKZENT } else { t::mische(t::LINIE, t::TEXT_3, h) };
-        p.rect_stroke(r, CornerRadius::same(t::R_MITTEL), Stroke::new(1.0, rand), StrokeKind::Inside);
-        let farbe = if an { t::TEXT } else { t::mische(t::TEXT_2, t::TEXT, h) };
-        p.text(r.center(), egui::Align2::CENTER_CENTER, tr(name), schrift.clone(), farbe);
-        if a.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            gewaehlt = Some(k as u8);
-        }
-    }
-    gewaehlt
-}
-
-/// 6 Kacheln mit kleinem Bild + Namen (für Trennlinie / Lauf-Anzeige). Gibt die gewählte zurück.
+/// 6 Kacheln mit kleinem Bild + Namen (Formen, Animationen, Fortschritt). Gibt die gewählte zurück.
 pub(super) fn form_kacheln(
     ui: &mut egui::Ui,
     id: &str,
@@ -212,9 +179,13 @@ pub(super) fn form_kacheln(
 ) -> Option<u8> {
     let abstand = A2;
     let breite = ui.available_width();
-    // So viele Spalten wie (mit ≥ 88 px pro Kachel) passen, die Zeilen dann gleichmäßig füllen
+    // So viele Spalten wie passen (≥ 88 px und so breit wie der längste Name), Zeilen gleichmäßig füllen
     let n = namen.len().max(1);
-    let passen = (((breite + abstand) / (88.0 + abstand)) as usize).clamp(1, n);
+    let kachel_min = namen
+        .iter()
+        .map(|name| ui.painter().layout_no_wrap(tr(name).to_string(), t::normal(12.5), t::text()).size().x + 6.0)
+        .fold(88.0, f32::max);
+    let passen = (((breite + abstand) / (kachel_min + abstand)) as usize).clamp(1, n);
     let zeilen = n.div_ceil(passen);
     let spalten = n.div_ceil(zeilen);
     let kachel_b = (breite - abstand * (spalten - 1) as f32) / spalten as f32;
@@ -239,14 +210,14 @@ pub(super) fn form_kacheln(
             t::mische(Color32::from_rgb(44, 56, 104), Color32::WHITE, 0.04 * h),
         );
         bild(p, feld, k as u8);
-        let rand = if an { t::AKZENT } else { t::mische(t::LINIE, t::TEXT_3, h) };
+        let rand = if an { t::akzent() } else { t::mische(t::linie(), t::text_3(), h) };
         p.rect_stroke(
             feld,
             CornerRadius::same(t::R_MITTEL),
             Stroke::new(if an { 2.0 } else { 1.0 }, rand),
             StrokeKind::Inside,
         );
-        let farbe = if an { t::TEXT } else { t::mische(t::TEXT_2, t::TEXT, h) };
+        let farbe = if an { t::text() } else { t::mische(t::text_2(), t::text(), h) };
         p.text(
             Pos2::new(r.center().x, feld.bottom() + 13.0),
             egui::Align2::CENTER_CENTER,
@@ -255,7 +226,7 @@ pub(super) fn form_kacheln(
             farbe,
         );
         if an {
-            symbole::haken(p, Pos2::new(feld.right() - 10.0, feld.top() + 10.0), t::AKZENT, 1.8);
+            symbole::haken(p, Pos2::new(feld.right() - 10.0, feld.top() + 10.0), t::akzent(), 1.8);
         }
         if a.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             gewaehlt = Some(k as u8);
@@ -264,19 +235,28 @@ pub(super) fn form_kacheln(
     gewaehlt
 }
 
-/// Mini-Dock in einer Kachel: Hintergrund + zwei Icon-Platzhalter. Gibt die beiden Icons zurück.
-fn mini_dock(p: &egui::Painter, r: Rect, e: &crate::config::Einstellungen, luecke: f32) -> (Rect, Rect, Rect) {
-    let icon = 20.0;
-    let dock =
-        Rect::from_center_size(r.center() + Vec2::new(0.0, 4.0), Vec2::new(2.0 * icon + luecke + 16.0, icon + 10.0));
+/// Größe eines Icon-Platzhalters in einer Kachel
+const ICON: f32 = 20.0;
+const ICON_FARBEN: [Color32; 3] =
+    [Color32::from_rgb(94, 129, 255), Color32::from_rgb(255, 150, 60), Color32::from_rgb(80, 200, 140)];
+
+/// Hintergrund (mit Rand) eines Mini-Docks
+fn dock_grund(p: &egui::Painter, dock: Rect, e: &crate::config::Einstellungen) {
     p.rect_filled(dock, CornerRadius::same(7), t::aus_config(e.hintergrund));
     if e.rand_breite > 0.05 {
         p.rect_stroke(dock, CornerRadius::same(7), Stroke::new(1.0, t::aus_config(e.rand)), StrokeKind::Inside);
     }
-    let links = Rect::from_min_size(Pos2::new(dock.left() + 8.0, dock.top() + 5.0), Vec2::splat(icon));
-    let rechts = Rect::from_min_size(Pos2::new(links.right() + luecke, links.top()), Vec2::splat(icon));
-    p.rect_filled(links, CornerRadius::same(5), Color32::from_rgb(94, 129, 255));
-    p.rect_filled(rechts, CornerRadius::same(5), Color32::from_rgb(255, 150, 60));
+}
+
+/// Mini-Dock in einer Kachel: Hintergrund + zwei Icon-Platzhalter. Gibt die beiden Icons zurück.
+fn mini_dock(p: &egui::Painter, r: Rect, e: &crate::config::Einstellungen, luecke: f32) -> (Rect, Rect, Rect) {
+    let dock =
+        Rect::from_center_size(r.center() + Vec2::new(0.0, 4.0), Vec2::new(2.0 * ICON + luecke + 16.0, ICON + 10.0));
+    dock_grund(p, dock, e);
+    let links = Rect::from_min_size(Pos2::new(dock.left() + 8.0, dock.top() + 5.0), Vec2::splat(ICON));
+    let rechts = Rect::from_min_size(Pos2::new(links.right() + luecke, links.top()), Vec2::splat(ICON));
+    p.rect_filled(links, CornerRadius::same(5), ICON_FARBEN[0]);
+    p.rect_filled(rechts, CornerRadius::same(5), ICON_FARBEN[1]);
     (dock, links, rechts)
 }
 
@@ -323,30 +303,286 @@ fn trenner_bild(p: &egui::Painter, r: Rect, form: u8, e: &crate::config::Einstel
 /// Kleines Bild einer Lauf-Anzeige (gleiche Form wie im Dock, in der Akzentfarbe des Looks)
 fn punkt_bild(p: &egui::Painter, r: Rect, form: u8, e: &crate::config::Einstellungen, stil: &Stil) {
     let (_, icon, _) = mini_dock(p, r, e, 6.0);
-    let akzent = egui_farbe(stil.akzent);
-    let kontrast = egui_farbe(stil.kontrast);
-    let unten = icon.bottom() - icon.height() * 0.07;
+    lauf_anzeige(p, icon, form, stil, (1.0, 1.0, 0.0));
+}
+
+/// Die Anzeige an einem Icon. `laufend`: (Größe, Deckkraft, Versatz) wie aus `effekte::laufend`
+fn lauf_anzeige(p: &egui::Painter, icon: Rect, form: u8, stil: &Stil, laufend: (f32, f32, f32)) {
+    let (f, deck, versatz) = laufend;
+    if f <= 0.001 || deck <= 0.001 {
+        return;
+    }
+    let akzent = egui_farbe(stil.akzent).gamma_multiply(deck);
+    let kontrast = egui_farbe(stil.kontrast).gamma_multiply(deck);
+    let unten = icon.bottom() - icon.height() * 0.07 + versatz * icon.height();
     let pille = |p: &egui::Painter, mitte: Pos2, b: f32, h: f32| {
         let r = Rect::from_center_size(mitte, Vec2::new(b, h));
         p.rect_filled(r.expand(1.0), CornerRadius::same(((h + 2.0) / 2.0) as u8), kontrast);
         p.rect_filled(r, CornerRadius::same((h / 2.0) as u8), akzent);
     };
+    let punkt = |p: &egui::Painter, mitte: Pos2, d: f32| pille(p, mitte, d * f.min(1.3), d * f.min(1.3));
+    let strich = |p: &egui::Painter, b: f32, h: f32| {
+        pille(p, Pos2::new(icon.center().x, unten), (b * f).max(h * f.min(1.0)), h);
+    };
     match form {
-        1 => pille(p, Pos2::new(icon.center().x, unten), 4.5, 4.5),
-        2 => pille(p, Pos2::new(icon.center().x, unten), 14.0, 2.4),
+        1 => punkt(p, Pos2::new(icon.center().x, unten), 4.5),
+        2 => strich(p, 14.0, 2.4),
         3 => {
             for i in 0..3 {
                 let k = i as f32;
-                let farbe = t::deckkraft(akzent, 0.55 / (1.0 + k * 1.4));
-                let r =
-                    Rect::from_center_size(Pos2::new(icon.center().x, unten), Vec2::new(10.0 + 3.0 * k, 3.0 + 2.0 * k));
+                let farbe = akzent.gamma_multiply(0.55 / (1.0 + k * 1.4));
+                let r = Rect::from_center_size(
+                    Pos2::new(icon.center().x, unten),
+                    Vec2::new((10.0 + 3.0 * k) * f.min(1.3), 3.0 + 2.0 * k),
+                );
                 p.rect_filled(r, CornerRadius::same(4), farbe);
             }
         }
         4 => {
-            p.rect_stroke(icon.expand(1.5), CornerRadius::same(6), Stroke::new(1.4, akzent), StrokeKind::Middle);
+            let farbe = akzent.gamma_multiply(f.min(1.0));
+            p.rect_stroke(icon.expand(1.5), CornerRadius::same(6), Stroke::new(1.4, farbe), StrokeKind::Middle);
         }
-        5 => pille(p, Pos2::new(icon.right() - 2.5, icon.top() + 2.5), 5.0, 5.0),
-        _ => pille(p, Pos2::new(icon.center().x, unten), 7.0, 3.0),
+        5 => punkt(p, Pos2::new(icon.right() - 2.5, icon.top() + 2.5), 5.0),
+        _ => strich(p, 7.0, 3.0),
+    }
+}
+
+// ── Bewegte Kacheln für die 10 Animationen ──────────────────
+
+const SCHRITT: f32 = 1.0 / 120.0;
+
+/// Wo im Demo-Durchlauf sind wir? (Zeit seit Beginn, Länge des Durchlaufs) — schnelleres Tempo,
+/// kürzerer Durchlauf (höchstens 2,5 s = 300 Feder-Schritte)
+fn zyklus(zeit: f64, tempo: f32) -> (f32, f32) {
+    let dauer = (2.4 / tempo.max(0.25)).clamp(1.6, 2.5);
+    (zeit.rem_euclid(dauer as f64) as f32, dauer)
+}
+
+/// Wert einer Feder `t` Sekunden nach Beginn — jedes Bild neu und immer gleich nachgerechnet
+fn feder_bei(art: anim::Art, start: f32, t: f32, ziel: impl Fn(f32) -> f32) -> f32 {
+    let mut feder = Feder::neu(start);
+    for i in 0..(t / SCHRITT) as usize {
+        feder.schritt(ziel(i as f32 * SCHRITT), SCHRITT, art, 0.001);
+    }
+    feder.wert
+}
+
+/// Eines der drei Icons einer Demo
+#[derive(Clone, Copy)]
+struct Teil {
+    zoom: f32,
+    da: f32,
+    versatz: f32, // seitlich in Punkten (Platz tauschen)
+    kachel: f32,  // Hover-Kachel
+    v: Verformung,
+}
+
+impl Default for Teil {
+    fn default() -> Self {
+        Teil { zoom: 1.0, da: 1.0, versatz: 0.0, kachel: 0.0, v: Verformung::default() }
+    }
+}
+
+/// Mini-Dock mit 3 Icons, angeordnet wie im Dock. `runter`: so weit zur Kante (unten) geschoben.
+/// Gibt die Icon-Rechtecke zurück.
+fn demo_dock(
+    p: &egui::Painter,
+    r: Rect,
+    e: &crate::config::Einstellungen,
+    stil: &Stil,
+    teile: [Teil; 3],
+    runter: f32,
+) -> [Rect; 3] {
+    let zooms = teile.map(|x| x.zoom);
+    let das = teile.map(|x| x.da);
+    let plaetze = rechnung::anordnen(&[false; 3], &zooms, &das, ICON, 4.0, r.center().x);
+    let mitte_y = r.center().y + 4.0 + runter;
+    let von = plaetze[0].0 - plaetze[0].1 / 2.0;
+    let bis = plaetze[2].0 + plaetze[2].1 / 2.0;
+    dock_grund(p, Rect::from_min_max(Pos2::new(von - 6.0, mitte_y - 15.0), Pos2::new(bis + 6.0, mitte_y + 15.0)), e);
+    std::array::from_fn(|k| {
+        let Teil { zoom, versatz, kachel, v, .. } = teile[k];
+        let g = ICON * zoom * v.skala.max(0.0);
+        let x = plaetze[k].0 + versatz + v.du * ICON;
+        let unten = mitte_y + ICON / 2.0 - v.dw * ICON;
+        let icon = Rect::from_min_max(Pos2::new(x - g / 2.0, unten - g), Pos2::new(x + g / 2.0, unten));
+        let deck = v.deck.clamp(0.0, 1.0);
+        let rund = |r: Rect, anteil: f32| CornerRadius::same((r.width() * anteil) as u8);
+        for i in (1..=4).rev() {
+            if v.glanz > 0.01 {
+                let n = i as f32;
+                let schein = icon.expand(g * 0.045 * n);
+                let a = (70.0 * v.glanz.min(1.5) / n / 255.0) * deck;
+                p.rect_filled(schein, rund(schein, 0.3), egui_farbe(stil.akzent).gamma_multiply(a));
+            }
+        }
+        let kachel = (kachel + v.hell).clamp(0.0, 1.0);
+        if kachel > 0.01 {
+            let feld = icon.expand(ICON / 12.0 * zoom);
+            p.rect_filled(feld, rund(feld, 0.24), t::aus_config(e.hover_farbe).gamma_multiply(kachel * deck));
+            if v.hell > 1.0 {
+                let weiss = Color32::from_white_alpha((40.0 * (v.hell - 1.0).min(1.0) * deck) as u8);
+                p.rect_filled(feld, rund(feld, 0.24), weiss);
+            }
+        }
+        if g > 0.5 {
+            p.rect_filled(icon, rund(icon, 0.25), ICON_FARBEN[k].gamma_multiply(deck));
+        }
+        icon
+    })
+}
+
+/// Eine Kachel: Variante `effekt` der Animation `was`, als kurze Schleife
+#[allow(clippy::too_many_arguments)]
+fn demo_bild(
+    p: &egui::Painter,
+    r: Rect,
+    was: Vorfuehrung,
+    effekt: Effekt,
+    alle: &Animationen,
+    e: &crate::config::Einstellungen,
+    stil: &Stil,
+    zeit: f64,
+) {
+    let p = &p.with_clip_rect(r);
+    let (t, dauer) = zyklus(zeit, effekt.tempo);
+    // Kurz Ruhe → Aktion → halten → zurück
+    let ruhe = dauer / 6.0;
+    let zurueck = dauer * 0.62;
+    let aktiv = |x: f32| if x >= ruhe && x < zurueck { 1.0 } else { 0.0 };
+    let ab_ruhe = |x: f32| if x >= ruhe { 1.0 } else { 0.0 };
+    let mut teile = [Teil::default(); 3];
+    let mut runter = 0.0;
+    match was {
+        Vorfuehrung::Drueberfahren => {
+            let hz = effekte::hover(&effekt);
+            let art = effekte::hover_feder(&effekt);
+            let anteil = feder_bei(art, 0.0, t, aktiv);
+            let hopser = if hz.huepfer && t >= ruhe { effekte::hover_huepfer(&effekt, t - ruhe) } else { None };
+            // Vergrößerung höchstens 160 %, sonst passt sie nicht in die Kachel
+            teile[1].zoom = 1.0 + (e.hover_zoom.clamp(1.0, 1.6) - 1.0) * hz.zoom * anteil;
+            teile[1].kachel = feder_bei(anim::SANFT, 0.0, t, aktiv);
+            teile[1].v.dw = hz.hoch * anteil + hopser.unwrap_or(0.0);
+            teile[1].v.glanz = hz.glanz * anteil;
+        }
+        Vorfuehrung::Klicken => {
+            let ziel = effekte::klick_ziel(&effekt);
+            let druck = feder_bei(effekte::klick_feder(&effekt), 1.0, t, |x| {
+                if x >= ruhe && x < dauer * 0.45 {
+                    ziel
+                } else {
+                    1.0
+                }
+            });
+            teile[1].v = effekte::klick(&effekt, druck);
+        }
+        Vorfuehrung::Starten => {
+            if t >= ruhe {
+                teile[1].v = effekte::starten(&effekt, t - ruhe).unwrap_or_default();
+            }
+        }
+        Vorfuehrung::Hinzufuegen | Vorfuehrung::Entfernen => {
+            let entfernt = was == Vorfuehrung::Entfernen;
+            let an = Animationen { einfuegen: effekt, entfernen: effekt, ..*alle };
+            let start = if entfernt { 1.0 } else { 0.0 };
+            let da = feder_bei(effekte::da_feder(&an, !entfernt), start, t, |x| (start - ab_ruhe(x)).abs());
+            teile[1].da = da;
+            teile[1].v = effekte::erscheinen(&an, da, entfernt);
+            if entfernt {
+                // Schleifen-Anfang: das Icon kommt weich zurück statt aufzutauchen
+                let ein = egui::emath::easing::cubic_out((t / 0.3).min(1.0));
+                teile[1].da *= ein;
+                teile[1].v.deck *= ein;
+                teile[1].v.skala *= 0.6 + 0.4 * ein;
+            }
+        }
+        Vorfuehrung::Sortieren => {
+            let an = Animationen { sortieren: effekt, ..*alle };
+            // 0 → 1: mittleres und rechtes Icon haben die Plätze getauscht (und wieder zurück)
+            let x = feder_bei(effekte::sortieren_feder(&an), 0.0, t, aktiv);
+            teile[1].versatz = x * (ICON + 4.0);
+            teile[2].versatz = -x * (ICON + 4.0);
+        }
+        Vorfuehrung::Einblenden => {
+            if t < ruhe {
+                return;
+            }
+            let t = t - ruhe;
+            let an = Animationen { einblenden: effekt, ..*alle };
+            for (i, teil) in teile.iter_mut().enumerate() {
+                if let Some(start) = effekte::einblenden_start(&effekt, i, 3) {
+                    // wie im Dock: die Icons kommen mit der Feder und dem Stil von "Hinzufügen"
+                    teil.da = feder_bei(effekte::da_feder(&an, true), start, t, |_| 1.0);
+                    teil.v = effekte::erscheinen(&an, teil.da, false);
+                }
+            }
+            if effekte::einblenden_gleiten(&effekt) {
+                let draussen = feder_bei(effekte::einblenden_feder(&effekt, true), 1.0, t, |_| 0.0);
+                runter = draussen.clamp(0.0, 1.05) * 34.0;
+            }
+            let start = if effekte::einblenden_sofort(&effekt) { 1.0 } else { 0.0 };
+            let sicht = feder_bei(effekte::einblenden_feder(&effekt, false), start, t, |_| 1.0);
+            let mut p = p.clone();
+            p.multiply_opacity(sicht.clamp(0.0, 1.0));
+            demo_dock(&p, r, e, stil, teile, runter);
+            return;
+        }
+        Vorfuehrung::Ausblenden => {
+            let an = Animationen { ausblenden: effekt, ..*alle };
+            let draussen = feder_bei(effekte::ausblenden_feder(&an), 0.0, t, aktiv);
+            runter = draussen.clamp(0.0, 1.05) * 34.0;
+        }
+        Vorfuehrung::Laufend | Vorfuehrung::Namensschild => {}
+    }
+    let icon = demo_dock(p, r, e, stil, teile, runter)[1];
+    match was {
+        Vorfuehrung::Laufend => {
+            let wert = feder_bei(effekte::laufend_feder(&effekt), 0.0, t, ab_ruhe);
+            lauf_anzeige(p, icon, alle.punkt, stil, effekte::laufend(&effekt, wert));
+        }
+        Vorfuehrung::Namensschild => {
+            let wert = feder_bei(effekte::namensschild_feder(&effekt), 0.0, t, aktiv);
+            if wert > 0.01 {
+                // Versatz gilt für ein 48er-Icon → auf die Kachel verkleinern
+                let m = ICON / 48.0;
+                let (weg, seite) = effekte::namensschild(&effekt, wert);
+                let schild = Rect::from_center_size(
+                    Pos2::new(icon.center().x + seite * m, icon.top() - (8.0 + weg) * m - 4.5),
+                    Vec2::new(30.0, 9.0),
+                );
+                let deck = wert.clamp(0.0, 1.0);
+                p.rect_filled(schild, CornerRadius::same(3), egui_farbe(stil.schild).gamma_multiply(deck));
+                p.rect_stroke(
+                    schild,
+                    CornerRadius::same(3),
+                    Stroke::new(1.0, egui_farbe(stil.akzent).gamma_multiply(0.43 * deck)),
+                    StrokeKind::Inside,
+                );
+                // angedeuteter Name
+                p.rect_filled(
+                    schild.shrink2(Vec2::new(6.0, 3.5)),
+                    CornerRadius::same(1),
+                    egui_farbe(stil.schrift).gamma_multiply(deck),
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_schleife_und_feder() {
+        for tempo in [0.5, 1.0, 2.0] {
+            for zeit in [0.0, 1.7, 1234.5] {
+                let (t, dauer) = zyklus(zeit, tempo);
+                assert!(t >= 0.0 && t <= dauer && dauer / SCHRITT <= 300.5);
+            }
+        }
+        assert_eq!(feder_bei(anim::SANFT, 0.0, 0.0, |_| 1.0), 0.0);
+        assert!((feder_bei(anim::SANFT, 0.0, 2.4, |_| 1.0) - 1.0).abs() < 1e-3);
     }
 }

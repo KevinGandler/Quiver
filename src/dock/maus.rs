@@ -69,6 +69,9 @@ pub(super) unsafe fn windows_ziehen(fenster: HWND, index: usize, eintrag: AppEin
     let ergebnis = ablage::ziehen_starten(fenster, &uebergeben, bild.as_ref());
 
     KillTimer(steuer, TIMER_ZIEH_BILD);
+    // Alte Methode: WM_DROPFILES kommt evtl. erst, wenn WINDOWS_ZIEHEN schon leer ist → vormerken
+    let mut wartend: MSG = std::mem::zeroed();
+    EIGENES_FALLEN.set(PeekMessageW(&mut wartend, null_mut(), WM_DROPFILES, WM_DROPFILES, PM_NOREMOVE) != 0);
     let zurueck = WINDOWS_ZIEHEN.with(|w| w.borrow_mut().take()).is_some_and(|w| w.zurueck);
 
     mit_zustand(|z| {
@@ -103,13 +106,7 @@ pub(super) unsafe fn windows_ziehen(fenster: HWND, index: usize, eintrag: AppEin
 pub(super) unsafe fn maus_bewegt_im_dock(fenster: HWND, l: LPARAM) {
     mit_dock(fenster, |dock| {
         if !dock.maus_verfolgt {
-            let mut verfolgen = TRACKMOUSEEVENT {
-                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                dwFlags: TME_LEAVE,
-                hwndTrack: dock.fenster,
-                dwHoverTime: 0,
-            };
-            TrackMouseEvent(&mut verfolgen);
+            maus_verlassen_melden(dock.fenster);
             dock.maus_verfolgt = true;
             // Maus kommt aufs Dock → bei der Gelegenheit schauen, ob der Papierkorb noch stimmt
             papierkorb::bald_pruefen();
@@ -197,11 +194,11 @@ pub(super) fn dock_verschieben(fenster: HWND, l: LPARAM) -> bool {
         let max = lage::max_abstand_einstellung(d.kante, &d.e, u);
         let abstand = (((v.start_abstand + (w1 - w0)) / s).round() as i32).clamp(0, max.max(0));
 
-        // Passt das, ohne ein anderes Dock oder den Musik-Player zu überdecken?
+        // Passt das, ohne ein anderes Dock, den Musik-Player oder die Lautstärke zu überdecken?
         // (Ein Dock mit Player außen am Rand sitzt um dessen Platz weiter innen — das zählt mit.)
         let mit_platz = |e: &crate::config::Einstellungen, id: u32, skal: f32| {
             let mut e = e.clone();
-            e.abstand_unten += (crate::player::rand_platz(id) / skal).round() as i32;
+            e.abstand_unten += (super::karten_platz(id) / skal).round() as i32;
             e
         };
         let mut andere: Vec<Rechteck> = z
@@ -213,21 +210,20 @@ pub(super) fn dock_verschieben(fenster: HWND, l: LPARAM) -> bool {
                 lage::rechteck(o.kante, o.position, &mit_platz(&o.e, o.id, o.skalierung), o.apps.len(), &umfelder[j])
             })
             .collect();
-        let karte = crate::player::karten_lage();
-        if let Some((_, k)) = karte.filter(|(dock, _)| *dock != d.id) {
-            andere.push(k); // fremder Player
-        }
+        // Player und Lautstärke: fremde sind Hindernisse, die eigenen wandern mit dem Dock mit
+        let karten = [crate::player::karten_lage(), crate::lautstaerke::karten_lage()];
+        andere.extend(karten.iter().flatten().filter(|(dock, _)| *dock != d.id).map(|(_, k)| *k));
+        let eigene: Vec<Rechteck> =
+            karten.iter().flatten().filter(|(dock, _)| *dock == d.id).map(|(_, k)| *k).collect();
         let jetzt = lage::rechteck(d.kante, d.position, &mit_platz(&d.e, d.id, s), n, u);
         let passt = |pos: f32, abst: i32| {
             let mut e = d.e.clone();
             e.abstand_unten = abst;
             let r = lage::rechteck(d.kante, pos, &mit_platz(&e, d.id, s), n, u);
-            // Der eigene Player wandert mit dem Dock mit
-            let eigene_karte = karte.filter(|(dock, _)| *dock == d.id).map(|(_, k)| {
-                let ((rx, ry), (jx, jy)) = (r.mitte(), jetzt.mitte());
-                Rechteck { x: k.x + rx - jx, y: k.y + ry - jy, ..k }
-            });
-            !andere.iter().any(|o| lage::zu_nah(&r, o, s) || eigene_karte.is_some_and(|k| lage::zu_nah(&k, o, s)))
+            let ((rx, ry), (jx, jy)) = (r.mitte(), jetzt.mitte());
+            let mit = eigene.iter().map(|k| Rechteck { x: k.x + rx - jx, y: k.y + ry - jy, ..*k });
+            let alle: Vec<Rechteck> = mit.chain([r]).collect();
+            !andere.iter().any(|o| alle.iter().any(|k| lage::zu_nah(k, o, s)))
         };
         let (alt_pos, alt_abst) = (d.position, d.e.abstand_unten);
         let neu =
@@ -389,12 +385,7 @@ pub(super) unsafe fn maus_losgelassen(fenster: HWND, l: LPARAM) {
         Some(NachLoslassen::Umschalten(ziel, pfad)) => {
             // Kein Fenster gefunden (z. B. nur im Infobereich)? Dann ganz normal starten.
             if !laufend::umschalten(&ziel) {
-                mit_dock(fenster, |d| {
-                    if let Some(app) = d.apps.iter_mut().find(|a| a.eintrag.pfad == pfad) {
-                        app.huepfen = Some(Instant::now());
-                    }
-                    d.wecken();
-                });
+                mit_dock(fenster, |d| d.huepfen(d.apps.iter().position(|a| a.eintrag.pfad == pfad)));
                 if !starte_app(&pfad) {
                     fehlgeschlagen(&pfad);
                 }
@@ -438,7 +429,7 @@ fn app_fuer_extras(fenster: HWND) -> Option<(String, Ziel, bool)> {
         let (u, w) = dock.achse().zu_dock(x, y);
         let i = icon_unter(dock, u, w)?;
         let app = &dock.apps[i];
-        if app.eintrag.ist_trenner() || Path::new(&app.eintrag.pfad).is_dir() {
+        if app.eintrag.ist_trenner() || app.ist_ordner {
             return None;
         }
         Some((app.eintrag.pfad.clone(), app.ziel.clone(), app.laeuft))
@@ -449,12 +440,7 @@ fn app_fuer_extras(fenster: HWND) -> Option<(String, Ziel, bool)> {
 /// Mittelklick auf ein Icon: neues Fenster bzw. noch eine Instanz starten
 pub(super) unsafe fn mittelklick(fenster: HWND, _l: LPARAM) {
     let Some((pfad, _, _)) = app_fuer_extras(fenster) else { return };
-    mit_dock(fenster, |d| {
-        if let Some(app) = d.apps.iter_mut().find(|a| a.eintrag.pfad == pfad) {
-            app.huepfen = Some(Instant::now());
-        }
-        d.wecken();
-    });
+    mit_dock(fenster, |d| d.huepfen(d.apps.iter().position(|a| a.eintrag.pfad == pfad)));
     starte_app(&pfad);
 }
 
@@ -581,7 +567,7 @@ fn datei_menue(stil: &Stil, pfad: &str) -> bool {
         }
         LOESCHEN => papierkorb::loeschen(vec![pfad.to_string()]),
         EIGENSCHAFTEN => unsafe {
-            let breit: Vec<u16> = pfad.encode_utf16().chain([0]).collect();
+            let breit = crate::icons::breit(pfad);
             SHObjectProperties(null_mut(), SHOP_FILEPATH as u32, breit.as_ptr(), null());
         },
         _ => return true,

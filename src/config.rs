@@ -226,6 +226,9 @@ pub struct Allgemein {
     /// Musik-Player — an höchstens einem Dock (None = aus)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub player: Option<Player>,
+    /// Lautstärke-Regler — an höchstens einem Dock (None = aus)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lautstaerke: Option<Lautstaerke>,
     /// HDR automatisch an, solange eines dieser Programme läuft (danach wieder aus)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hdr_programme: Vec<HdrProgramm>,
@@ -236,6 +239,9 @@ pub struct Allgemein {
     /// Steht nur in der Datei, wenn etwas vom Standard abweicht.
     #[serde(skip_serializing_if = "crate::effekte::Animationen::ist_standard")]
     pub animationen: crate::effekte::Animationen,
+    /// Farben des Einstellungsfensters (die Docks haben ihre eigenen Looks)
+    #[serde(skip_serializing_if = "Design::ist_standard")]
+    pub design: Design,
     /// Sprache ("en", "fr" …). Leer = wie Windows.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub sprache: String,
@@ -251,10 +257,41 @@ impl Default for Allgemein {
             looks: Vec::new(),
             hdr_programme: Vec::new(),
             player: None,
+            lautstaerke: None,
             animationen: crate::effekte::Animationen::default(),
+            design: Design::default(),
             sprache: String::new(),
         }
     }
+}
+
+/// Design des Einstellungsfensters: eine Vorlage (thema.rs) oder eigene Farben
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Design {
+    /// Name der Vorlage ("Aurora" …). Leer oder unbekannt = Quiver (Standard)
+    pub vorlage: String,
+    /// true = `eigenes` statt der Vorlage benutzen
+    pub eigenes_an: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eigenes: Option<Farbsatz>,
+}
+
+impl Design {
+    fn ist_standard(&self) -> bool {
+        *self == Design::default()
+    }
+}
+
+/// Die 5 Grundfarben eines Designs — alle anderen werden daraus berechnet
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub struct Farbsatz {
+    pub hintergrund: [u8; 3],
+    pub flaeche: [u8; 3],
+    pub text: [u8; 3],
+    /// Akzent-Verlauf: von `akzent` nach `akzent_2`
+    pub akzent: [u8; 3],
+    pub akzent_2: [u8; 3],
 }
 
 /// Der Musik-Player hängt an einem Dock — auf welcher Seite, und wann er zu sehen ist
@@ -269,6 +306,17 @@ pub struct Player {
     /// Fortschrittsleiste: 0 Gerade, 1 Welle, 2 Glanzlicht, 3 Spektrum, 4 Perlen, 5 Doppelhelix, 6 Herzschlag
     #[serde(default = "eins")]
     pub fortschritt: u8,
+}
+
+/// Der Lautstärke-Regler hängt an einem Dock
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Lautstaerke {
+    pub dock: u32,
+    #[serde(default)]
+    pub seite: Kante,
+    /// Zahl neben dem Regler zeigen
+    #[serde(default = "wahr")]
+    pub prozent: bool,
 }
 
 /// Automatisch-HDR: solange `pfad` (EXE) läuft, ist HDR an — auf `monitor` (Geräte-Pfad) oder allen
@@ -403,8 +451,11 @@ fn lesen_mit_geduld(pfad: &Path) -> std::io::Result<String> {
 
 fn lesbar(pfad: &Path) -> Option<(String, Rohdaten)> {
     let text = lesen_mit_geduld(pfad).ok()?;
-    let roh = toml::from_str(&text).ok()?;
-    Some((text, roh))
+    let roh: Rohdaten = toml::from_str(&text).ok()?;
+    // Leere oder abgeschnittene Datei wäre "gültiges" TOML ohne Inhalt → zählt als kaputt,
+    // sonst überschriebe sie die Sicherung und die Docks wären weg
+    let leer = roh.docks.is_empty() && roh.einstellungen.is_none() && roh.apps.is_empty();
+    (!leer).then_some((text, roh))
 }
 
 /// Config laden. Gibt's noch keine, wird eine mit Beispiel-Apps angelegt.
@@ -530,7 +581,15 @@ pub fn speichere(config: &Config) {
             // niemand (Dock oder Einstellungsfenster) je eine halb geschriebene Datei — und ein
             // Absturz/Stromausfall mittendrin lässt die alte Config heil.
             let neu = pfad.with_extension("toml.neu");
-            let ergebnis = fs::write(&neu, text).and_then(|_| fs::rename(&neu, &pfad));
+            // sync_all: erst wirklich auf der Platte, dann umbenennen (sonst kann nach einem
+            // Stromausfall eine leere Datei übrig bleiben)
+            let ergebnis = fs::File::create(&neu)
+                .and_then(|mut datei| {
+                    use std::io::Write;
+                    datei.write_all(text.as_bytes())?;
+                    datei.sync_all()
+                })
+                .and_then(|_| fs::rename(&neu, &pfad));
             if let Err(fehler) = ergebnis {
                 eprintln!("Config konnte nicht gespeichert werden: {fehler}");
                 let _ = fs::remove_file(&neu);
@@ -577,6 +636,22 @@ pub static APPDATA_SPERRE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leere_config_zaehlt_als_kaputt() {
+        let pfad = std::env::temp_dir().join("quiver_test_lesbar.toml");
+        for (text, gut) in [
+            ("", false),
+            ("   \n", false),
+            ("[allgemein]\nsprache = \"de\"\n", false),
+            ("[[dock]]\nid = 1\nname = \"Hauptdock\"\n", true),
+            ("[[app]]\nname = \"A\"\npfad = \"C:/a.exe\"\n", true),
+        ] {
+            fs::write(&pfad, text).unwrap();
+            assert_eq!(lesbar(&pfad).is_some(), gut, "{text:?}");
+        }
+        let _ = fs::remove_file(&pfad);
+    }
 
     #[test]
     fn hdr_schalter_erkennen() {

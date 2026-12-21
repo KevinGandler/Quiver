@@ -98,13 +98,13 @@ impl EinstellungsApp {
         b::kippschalter(&mut r, &mut dock.aktiv).on_hover_text(tr("Ausgeschaltete Docks behalten ihre Apps"));
         if breite > 420.0 {
             let text = if dock.aktiv { tr("Eingeschaltet") } else { tr("Ausgeschaltet") };
-            r.label(egui::RichText::new(text).size(t::S_HINWEIS).color(t::TEXT_2));
+            r.label(egui::RichText::new(text).size(t::S_HINWEIS).color(t::text_2()));
         }
 
         // Links: Name — sieht aus wie ein Titel, ist aber ein Eingabefeld
         let schrift = t::fett(t::S_TITEL);
         let anzeige = if dock.name.is_empty() { tr("Dock").to_string() } else { dock.name.clone() };
-        let text_b = ui.painter().layout_no_wrap(anzeige, schrift.clone(), t::TEXT).size().x;
+        let text_b = ui.painter().layout_no_wrap(anzeige, schrift.clone(), t::text()).size().x;
         let feld_b = (text_b + 30.0).clamp(80.0, (breite - rechts_b - A3).max(80.0));
         let links = Rect::from_min_max(zeile.min, Pos2::new(zeile.left() + feld_b, zeile.bottom()));
         let mut l = ui
@@ -120,14 +120,14 @@ impl EinstellungsApp {
                 .id(egui::Id::unique(("dock_name", id))),
         );
         let h = b::hover_anim(ui.ctx(), antwort.id.with("h"), antwort.hovered() || antwort.has_focus());
-        let farbe = if antwort.has_focus() { t::FELD } else { t::deckkraft(t::FLAECHE_HOVER, h) };
+        let farbe = if antwort.has_focus() { t::feld() } else { t::deckkraft(t::flaeche_hover(), h) };
         let feld = antwort.rect.expand2(Vec2::new(6.0, 3.0)); // Hintergrund etwas größer als der Text
         l.painter().set(grund, egui::Shape::rect_filled(feld, CornerRadius::same(t::R_MITTEL), farbe));
         if antwort.has_focus() {
             l.painter().rect_stroke(
                 feld,
                 CornerRadius::same(t::R_MITTEL),
-                Stroke::new(1.0, t::AKZENT),
+                Stroke::new(1.0, t::akzent()),
                 StrokeKind::Inside,
             );
         }
@@ -143,7 +143,7 @@ impl EinstellungsApp {
             egui::Align2::LEFT_CENTER,
             info,
             t::normal(t::S_HINWEIS + 0.5),
-            t::TEXT_2,
+            t::text_2(),
         );
         if loeschen {
             self.dock_loeschen(i);
@@ -262,8 +262,8 @@ impl EinstellungsApp {
         // Wie viel Platz hat dieses Dock auf seinem Bildschirm?
         let i = self.index();
         let umfeld = lage::umfeld_aus_config(&self.config, i);
+        let max = self.max_icons(i);
         let d = &self.config.docks[i];
-        let max = lage::max_icons(d.kante, &d.einstellungen, &umfeld);
         let echt = lage::icon_px(d.kante, &d.einstellungen, d.apps.len(), &umfeld) / umfeld.s;
         let anzahl = d.apps.len();
         let verkleinert = echt + 0.5 < d.einstellungen.icon_groesse as f32;
@@ -289,7 +289,7 @@ impl EinstellungsApp {
                         "Belegt: {anzahl} von höchstens {max} Icons auf diesem Bildschirm",
                         &[("anzahl", &anzahl), ("max", &max)],
                     ),
-                    t::TEXT_2,
+                    t::text_2(),
                 );
                 if verkleinert {
                     b::hinweis(
@@ -298,7 +298,7 @@ impl EinstellungsApp {
                             "Damit alle Platz haben, werden die Icons gerade auf {groesse} px verkleinert.",
                             &[("groesse", &format!("{echt:.0}"))],
                         ),
-                        t::GELB,
+                        t::gelb(),
                     );
                 }
             });
@@ -424,211 +424,6 @@ impl EinstellungsApp {
                 );
             }
         });
-        self.player_gruppe(ui);
-    }
-
-    /// Musik-Player: an diesem Dock an/aus (nur an einem gleichzeitig), Seite, wann sichtbar
-    fn player_gruppe(&mut self, ui: &mut egui::Ui) {
-        let i = self.index();
-        let id = self.config.docks[i].id;
-        let kante = self.config.docks[i].kante;
-        let andere = self
-            .config
-            .allgemein
-            .player
-            .as_ref()
-            .filter(|p| p.dock != id)
-            .and_then(|p| self.config.docks.iter().find(|d| d.id == p.dock).map(|d| d.name.clone()));
-        let player = &mut self.config.allgemein.player;
-        let mut an = player.as_ref().is_some_and(|p| p.dock == id);
-        let hinweis = match &andere {
-            Some(name) => trf("Läuft gerade am Dock „{name}“ — hier einschalten holt ihn her", &[("name", name)]),
-            None => tr("Für Spotify, YouTube & Co. — an einem Dock").into(),
-        };
-        b::gruppe(ui, tr("Musik-Player"), |g| {
-            if g.schalter(tr("Musik-Player an diesem Dock"), &hinweis, &mut an) {
-                *player = an.then(|| crate::config::Player {
-                    dock: id,
-                    // Standard: neben dem Dock (unten/oben) bzw. darunter (links/rechts)
-                    seite: if kante.waagrecht() { Kante::Rechts } else { Kante::Unten },
-                    immer: false,
-                    fortschritt: 1,
-                });
-            }
-            let Some(p) = player.as_mut().filter(|p| p.dock == id) else { return };
-            let namen: Vec<&str> = Kante::ALLE.iter().map(|k| k.name()).collect();
-            let jetzt = Kante::ALLE.iter().position(|k| *k == p.seite).unwrap_or(0);
-            if let Some(neu) = g.auswahl(
-                tr("Seite"),
-                tr("Zum Rand hin rückt das Dock nach innen"),
-                egui::Id::unique(("player_seite", id)),
-                &namen,
-                jetzt,
-                &[],
-                "",
-            ) {
-                p.seite = Kante::ALLE[neu];
-            }
-            if let Some(neu) = g.auswahl(
-                tr("Anzeigen"),
-                tr("Nur beim Abspielen: verschwindet 10 s nach Pause"),
-                egui::Id::unique(("player_immer", id)),
-                &[tr("Nur beim Abspielen"), tr("Immer")],
-                p.immer as usize,
-                &[],
-                "",
-            ) {
-                p.immer = neu == 1;
-            }
-            // Fortschrittsleiste: Kacheln mit kleiner, laufender Vorschau
-            let zeit = g.ui.input(|i| i.time) as f32;
-            g.ui.ctx().request_repaint(); // Vorschauen bewegen sich
-            g.frei(|ui| {
-                ui.label(egui::RichText::new(tr("Fortschritt")).size(t::S_ZEILE).color(t::TEXT));
-                let gewaehlt = super::seite_animationen::form_kacheln(
-                    ui,
-                    "fortschritt",
-                    &FORTSCHRITT,
-                    p.fortschritt,
-                    |pt, r, stil| fortschritt_bild(pt, r, stil, zeit),
-                );
-                if let Some(neu) = gewaehlt {
-                    p.fortschritt = neu;
-                }
-            });
-        });
-    }
-}
-
-/// Die Fortschritts-Stile (Reihenfolge = Nummer in der Config)
-const FORTSCHRITT: [&str; 7] = [
-    trk("Gerade"),
-    trk("Welle"),
-    trk("Glanzlicht"),
-    trk("Spektrum"),
-    trk("Perlen"),
-    trk("Doppelhelix"),
-    trk("Herzschlag"),
-];
-
-/// Kleine laufende Vorschau eines Fortschritts-Stils (spielt alle 4 s kurz Pause, damit man auch
-/// das Ein- und Ausblenden sieht)
-fn fortschritt_bild(p: &egui::Painter, r: Rect, stil: u8, zeit: f32) {
-    use std::f32::consts::{PI, TAU};
-    let akzent = Color32::from_rgb(236, 64, 122);
-    let weiss = Color32::WHITE;
-    let blass = Color32::from_white_alpha(45);
-    let (x0, x1, y) = (r.left() + 12.0, r.right() - 12.0, r.center().y);
-    let zyklus = zeit % 4.0;
-    // an: weich 0..1 (3 s spielen, 1 s Pause)
-    let an = ((zyklus * 4.0).min((3.2 - zyklus) * 4.0)).clamp(0.0, 1.0);
-    let k = x0 + (x1 - x0) * (0.55 + 0.05 * ((zeit / 4.0).fract()));
-    let rest = |ab: f32| p.line_segment([Pos2::new(ab, y), Pos2::new(x1, y)], Stroke::new(2.0, blass));
-    let kurve = |von: f32, bis: f32, f: &dyn Fn(f32) -> f32, b: f32, c: Color32| {
-        let pts: Vec<Pos2> =
-            (0..=((bis - von).max(1.0) as i32)).map(|i| Pos2::new(von + i as f32, f(von + i as f32))).collect();
-        p.add(egui::Shape::line(pts, Stroke::new(b, c)));
-    };
-    let glatt = |t: f32| {
-        let t = t.clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
-    };
-    match stil {
-        1 => {
-            rest(k + 4.0);
-            let f = |x: f32| {
-                y + 3.0
-                    * an
-                    * glatt(((x - x0) / 8.0).min((k - 3.0 - x) / 8.0))
-                    * ((x - x0) / 14.0 * TAU - zeit * 5.0).sin()
-            };
-            kurve(x0, k - 3.0, &f, 3.0, akzent);
-            p.rect_filled(Rect::from_center_size(Pos2::new(k, y), Vec2::new(3.0, 11.0)), 1.5, akzent);
-        }
-        2 => {
-            rest(k);
-            p.line_segment([Pos2::new(x0, y), Pos2::new(k, y)], Stroke::new(4.0, akzent));
-            let gx = x0 + (k - x0) * glatt((zeit % 1.8) / 1.8);
-            p.line_segment(
-                [Pos2::new((gx - 8.0).max(x0), y), Pos2::new((gx + 8.0).min(k), y)],
-                Stroke::new(4.0, Color32::from_white_alpha((150.0 * an) as u8)),
-            );
-            let q = (zeit % 1.2) / 1.2;
-            p.circle_stroke(
-                Pos2::new(k, y),
-                4.0 + q * 7.0,
-                Stroke::new(1.2, akzent.gamma_multiply((1.0 - q) * 0.7 * an)),
-            );
-            p.circle_filled(Pos2::new(k, y), 4.0, weiss);
-        }
-        3 => {
-            let mut x = k + 5.0;
-            while x < x1 {
-                p.circle_filled(Pos2::new(x, y), 0.9, blass);
-                x += 4.0;
-            }
-            let mut i = 0;
-            let mut x = x0;
-            while x < k - 2.0 {
-                let ton = (zeit * (5.1 + (i * 7 % 5) as f32 * 0.9) + i as f32 * 1.7).sin().abs();
-                let h = 2.0 + an * (2.0 + 9.0 * ton);
-                p.rect_filled(Rect::from_center_size(Pos2::new(x, y), Vec2::new(2.0, h)), 1.0, akzent);
-                x += 4.0;
-                i += 1;
-            }
-            p.rect_filled(Rect::from_center_size(Pos2::new(k, y), Vec2::new(3.0, 13.0)), 1.5, weiss);
-        }
-        4 => {
-            let mut i = 0;
-            let mut x = x0;
-            while x <= x1 {
-                if x <= k {
-                    let w = 0.5 + 0.5 * (i as f32 * 0.7 - zeit * 7.0).sin();
-                    p.circle_filled(Pos2::new(x, y), 2.0 + 0.9 * w * an, akzent);
-                } else {
-                    p.circle_filled(Pos2::new(x, y), 1.0, blass);
-                }
-                x += 7.0;
-                i += 1;
-            }
-            p.circle_filled(Pos2::new(k, y), 4.5, weiss);
-        }
-        5 => {
-            rest(k + 5.0);
-            for teil in [1.0f32, 0.0] {
-                let f = |x: f32| {
-                    y + 3.5
-                        * an
-                        * glatt(((x - x0) / 9.0).min((k - 4.0 - x) / 9.0))
-                        * ((x - x0) / 20.0 * TAU - zeit * 4.4 - teil * PI).sin()
-                };
-                kurve(
-                    x0,
-                    k - 4.0,
-                    &f,
-                    if teil > 0.5 { 2.0 } else { 3.0 },
-                    akzent.gamma_multiply(if teil > 0.5 { 0.55 } else { 1.0 }),
-                );
-            }
-            p.rect_filled(Rect::from_center_size(Pos2::new(k, y), Vec2::new(3.0, 11.0)), 1.5, weiss);
-        }
-        6 => {
-            rest(k + 5.0);
-            let px = x0 + (k - x0) * ((zeit % 1.1) / 1.1);
-            let f = |x: f32| {
-                let u = (x - px) / 0.7;
-                y - an
-                    * (8.0 * (-((u + 2.0) / 1.6).powi(2)).exp()
-                        - 5.0 * (-((u - 2.5) / 1.7).powi(2)).exp()
-                        - 2.0 * (-((u - 12.0) / 4.0).powi(2)).exp())
-            };
-            kurve(x0, k - 4.0, &f, 2.4, akzent);
-            p.circle_filled(Pos2::new(k, y), 4.0, weiss);
-        }
-        _ => {
-            p.line_segment([Pos2::new(x0, y), Pos2::new(x1, y)], Stroke::new(3.0, blass));
-            p.line_segment([Pos2::new(x0, y), Pos2::new(k, y)], Stroke::new(3.0, akzent));
-        }
     }
 }
 
@@ -699,20 +494,20 @@ fn look_kacheln(ui: &mut egui::Ui, e: &mut Einstellungen, eigene: &mut Vec<Eigen
         // "+ Speichern"-Kachel
         let Some((name, hg, rand, hover)) = farben(*kachel, eigene) else {
             let deck = if gesperrt { 0.45 } else { 1.0 };
-            p.rect_filled(bild, CornerRadius::same(t::R_MITTEL), t::deckkraft(t::FLAECHE_HOVER, 0.5 + 0.5 * h));
+            p.rect_filled(bild, CornerRadius::same(t::R_MITTEL), t::deckkraft(t::flaeche_hover(), 0.5 + 0.5 * h));
             p.rect_stroke(
                 bild,
                 CornerRadius::same(t::R_MITTEL),
-                Stroke::new(1.0, t::mische(t::LINIE, t::TEXT_3, h)),
+                Stroke::new(1.0, t::mische(t::linie(), t::text_3(), h)),
                 StrokeKind::Inside,
             );
-            symbole::plus(&p, bild.center(), t::deckkraft(t::mische(t::TEXT_2, t::TEXT, h), deck));
+            symbole::plus(&p, bild.center(), t::deckkraft(t::mische(t::text_2(), t::text(), h), deck));
             p.text(
                 Pos2::new(rect.center().x, bild.bottom() + 14.0),
                 egui::Align2::CENTER_CENTER,
                 tr("Speichern"),
                 t::normal(13.0),
-                t::deckkraft(t::mische(t::TEXT_2, t::TEXT, h), deck),
+                t::deckkraft(t::mische(t::text_2(), t::text(), h), deck),
             );
             let tipp = if gesperrt {
                 tr("Diese Farben sind schon als Look gespeichert")
@@ -739,13 +534,13 @@ fn look_kacheln(ui: &mut egui::Ui, e: &mut Einstellungen, eigene: &mut Vec<Eigen
         p.rect_filled(mini, CornerRadius::same(6), t::aus_config(hg));
         p.rect_stroke(mini, CornerRadius::same(6), Stroke::new(1.0, t::aus_config(rand)), StrokeKind::Inside);
         for (k, farbe) in
-            [t::AKZENT, Color32::from_rgb(255, 150, 60), Color32::from_rgb(60, 200, 130)].into_iter().enumerate()
+            [t::akzent(), Color32::from_rgb(255, 150, 60), Color32::from_rgb(60, 200, 130)].into_iter().enumerate()
         {
             let punkt =
                 Rect::from_center_size(mini.center() + Vec2::new((k as f32 - 1.0) * 15.0, 0.0), Vec2::splat(10.0));
             p.rect_filled(punkt, CornerRadius::same(3), farbe);
         }
-        let rand_farbe = if aktiv { t::AKZENT } else { t::mische(t::LINIE, t::TEXT_3, h) };
+        let rand_farbe = if aktiv { t::akzent() } else { t::mische(t::linie(), t::text_3(), h) };
         p.rect_stroke(
             bild,
             CornerRadius::same(t::R_MITTEL),
@@ -783,7 +578,7 @@ fn look_kacheln(ui: &mut egui::Ui, e: &mut Einstellungen, eigene: &mut Vec<Eigen
                 umbenennen = None;
             }
         } else {
-            let text_farbe = if aktiv { t::TEXT } else { t::mische(t::TEXT_2, t::TEXT, h) };
+            let text_farbe = if aktiv { t::text() } else { t::mische(t::text_2(), t::text(), h) };
             let g = p.layout_job({
                 let mut job = egui::text::LayoutJob::simple_singleline(name, t::normal(13.0), text_farbe);
                 job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 4.0);
@@ -792,7 +587,7 @@ fn look_kacheln(ui: &mut egui::Ui, e: &mut Einstellungen, eigene: &mut Vec<Eigen
             p.galley(name_r.center() - g.size() / 2.0, g, text_farbe);
         }
         if aktiv && !(matches!(kachel, Kachel::Eigen(_)) && a.hovered()) {
-            symbole::haken(&p, Pos2::new(bild.right() - 12.0, bild.top() + 12.0), t::AKZENT, 2.0);
+            symbole::haken(&p, Pos2::new(bild.right() - 12.0, bild.top() + 12.0), t::akzent(), 2.0);
         }
 
         // Eigene Looks: × zum Löschen (nur unter der Maus)
@@ -802,7 +597,7 @@ fn look_kacheln(ui: &mut egui::Ui, e: &mut Einstellungen, eigene: &mut Vec<Eigen
                 let x_r = Rect::from_center_size(Pos2::new(bild.right() - 12.0, bild.top() + 12.0), Vec2::splat(20.0));
                 let x_a = ui.interact(x_r, egui::Id::unique(("look_weg", *i, eigene.len())), Sense::click());
                 let xh = b::hover_anim(ui.ctx(), x_a.id, x_a.hovered());
-                p.circle_filled(x_r.center(), 9.0, t::mische(Color32::from_black_alpha(150), t::ROT, xh));
+                p.circle_filled(x_r.center(), 9.0, t::mische(Color32::from_black_alpha(150), t::rot(), xh));
                 let f = Color32::WHITE;
                 let d = 3.2;
                 p.line_segment([x_r.center() + Vec2::new(-d, -d), x_r.center() + Vec2::new(d, d)], Stroke::new(1.5, f));

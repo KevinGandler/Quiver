@@ -16,6 +16,8 @@
 //   seite_dock.rs   Seite eines Docks (Kopf, Vorschau, Reiter Platzierung/Aussehen/Verhalten)
 //   seite_apps.rs   Reiter "Apps" (Liste der Icons) + "App hinzufügen" aus dem Startmenü
 //   seite_allgemein.rs  Start & Bedienung, Sicherung, Erweitert
+//   seite_musik.rs  Widgets: Musik-Player, Lautstärke …
+//   seite_design.rs Farben des Fensters: Vorlagen + eigene
 //   seite_animationen.rs  Animationen + Formen (für alle Docks)
 //   seite_info.rs   Updates & Info
 //   vorschau.rs     die Live-Vorschau
@@ -27,8 +29,10 @@ mod rahmen;
 mod seite_allgemein;
 mod seite_animationen;
 mod seite_apps;
+mod seite_design;
 mod seite_dock;
 mod seite_info;
+mod seite_musik;
 mod suche;
 mod symbole;
 mod system;
@@ -71,10 +75,15 @@ pub fn starte() {
         Box::new(|cc| {
             // Erst die Config (stellt auch die Sprache ein), dann die Schriften passend dazu
             let app = EinstellungsApp::neu(&cc.egui_ctx);
-            t::stil_setzen(&cc.egui_ctx);
+            t::stil_setzen(&cc.egui_ctx, &app.config.allgemein.design);
             Ok(Box::new(app))
         }),
     );
+}
+
+/// Dateiname ohne Endung (geht das nicht, der ganze Pfad)
+fn datei_stamm(pfad: &str) -> String {
+    std::path::Path::new(pfad).file_stem().map_or_else(|| pfad.to_string(), |n| n.to_string_lossy().into_owned())
 }
 
 /// Was rechts angezeigt wird
@@ -82,6 +91,8 @@ pub fn starte() {
 enum Seite {
     Dock, // welches: `auswahl`
     Allgemein,
+    Musik,
+    Design,
     Animationen,
     Info,
 }
@@ -134,7 +145,8 @@ struct EinstellungsApp {
     muell: Option<u32>,    // ... dasselbe für den Mülleimer in der Navigation
     autostart: bool,       // steht Quiver im Windows-Autostart?
     vorschau: vorschau::Vorschau,
-    apps: seite_apps::Apps, // Reiter "Apps": Icons, Rückgängig, Startmenü-Auswahl
+    apps: seite_apps::Apps,        // Reiter "Apps": Icons, Rückgängig, Startmenü-Auswahl
+    design: seite_design::Zustand, // Seite "Design": offener Reiter, Farbwähler
     meldungen: Meldungen,
     sicherung: Option<(String, bool)>,         // Ergebnis von Export/Import (Text, ok?)
     hdr: (f64, Vec<crate::hdr::Monitor>),      // HDR-Monitore (wann zuletzt gelesen, Liste)
@@ -158,6 +170,7 @@ impl EinstellungsApp {
     fn neu(ctx: &egui::Context) -> Self {
         let config = config::lade();
         let mut app = EinstellungsApp {
+            design: seite_design::Zustand::neu(&config.allgemein.design),
             gespeichert: config.clone(),
             config,
             auswahl: 0,
@@ -220,7 +233,12 @@ impl EinstellungsApp {
             return;
         }
         let war_gewaehlt = self.auswahl == i && self.seite == Seite::Dock;
-        self.config.docks.remove(i);
+        let id = self.config.docks.remove(i).id;
+        // neue_id() vergibt die Nummer wieder — ein neues Dock darf nichts davon erben
+        let allgemein = &mut self.config.allgemein;
+        allgemein.lautstaerke = allgemein.lautstaerke.take().filter(|l| l.dock != id);
+        allgemein.player = allgemein.player.take().filter(|p| p.dock != id);
+        self.apps.entfernt = self.apps.entfernt.take().filter(|e| e.0 != id);
         self.loeschen = None;
         self.muell = None;
         if self.auswahl > i {
@@ -411,12 +429,16 @@ impl EinstellungsApp {
                 }
             }
             self.auswahl = gewaehlt;
+            suche::ort(tr("Widgets").into(), suche::Sprung::Musik);
+            ui.push_id("s_musik", |ui| self.musik_inhalt(ui));
+            suche::ort(tr("Design").into(), suche::Sprung::Design);
+            ui.push_id("s_design", |ui| self.design_inhalt(ui));
             suche::ort(tr("Animationen").into(), suche::Sprung::Animationen);
             ui.push_id("s_animationen", |ui| self.animationen_inhalt(ui));
             suche::ort(tr("Updates & Info").into(), suche::Sprung::Info);
             ui.push_id("s_info", |ui| self.info_inhalt(ui));
             if suche::treffer() == 0 {
-                bausteine::hinweis(ui, tr("Nichts gefunden"), thema::TEXT_2);
+                bausteine::hinweis(ui, tr("Nichts gefunden"), thema::text_2());
             }
         });
     }
@@ -439,6 +461,7 @@ impl eframe::App for EinstellungsApp {
         // kurz die Sprache von dort) — darum hier jedes Bild die gewählte festhalten.
         crate::sprache::setzen(&self.config.allgemein.sprache);
         let ctx = ui.ctx().clone();
+        t::design_anwenden(&ctx, &self.config.allgemein.design);
         // Beim ersten Bild: dorthin, wo das Fenster zuletzt war (das Fenster ist da noch
         // komplett durchsichtig, weil es erst eingeblendet wird → kein sichtbarer Sprung)
         if !self.lage_gesetzt {
@@ -451,7 +474,6 @@ impl eframe::App for EinstellungsApp {
             self.frisch_von_platte();
         }
         self.hatte_fokus = fokus;
-        let vorher = self.config.clone();
         // Strg+F = Suche, Esc = Suche weg
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !self.suche.is_empty() {
             self.suche.clear();
@@ -476,6 +498,8 @@ impl eframe::App for EinstellungsApp {
                 _ if suche::aktiv() => self.seite_suche(ui),
                 Seite::Dock => self.seite_dock(ui),
                 Seite::Allgemein => self.seite_allgemein(ui),
+                Seite::Musik => self.seite_musik(ui),
+                Seite::Design => self.seite_design(ui),
                 Seite::Animationen => self.seite_animationen(ui),
                 Seite::Info => self.seite_info(ui),
             }
@@ -490,6 +514,8 @@ impl eframe::App for EinstellungsApp {
                     self.reiter = Reiter::ALLE[r as usize];
                 }
                 suche::Sprung::Allgemein => self.gehe_zu(Seite::Allgemein, self.auswahl),
+                suche::Sprung::Musik => self.gehe_zu(Seite::Musik, self.auswahl),
+                suche::Sprung::Design => self.gehe_zu(Seite::Design, self.auswahl),
                 suche::Sprung::Animationen => self.gehe_zu(Seite::Animationen, self.auswahl),
                 suche::Sprung::Info => self.gehe_zu(Seite::Info, self.auswahl),
             }
@@ -501,8 +527,12 @@ impl eframe::App for EinstellungsApp {
 
         // Würde die Änderung ein Dock über ein anderes schieben? Dann rückgängig machen.
         let jetzt = ctx.input(|i| i.time);
-        if self.config != vorher && lage::config_ueberlappt(&self.config) && !lage::config_ueberlappt(&vorher) {
-            self.config = vorher;
+        // (`gespeichert` ist der Stand vom Anfang dieses Bildes — spart eine Kopie pro Bild)
+        if self.config != self.gespeichert
+            && lage::config_ueberlappt(&self.config)
+            && !lage::config_ueberlappt(&self.gespeichert)
+        {
+            self.config = self.gespeichert.clone();
             self.warnen(jetzt, tr("Würde ein anderes Dock überdecken"));
         }
         if self.config != self.gespeichert {

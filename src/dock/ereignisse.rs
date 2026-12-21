@@ -38,9 +38,10 @@ pub(super) unsafe extern "system" fn steuer_ereignis(fenster: HWND, nachricht: u
         // Kurz nach Fenster-Ereignissen: laufende Apps neu prüfen
         WM_TIMER if w == TIMER_LAUFEND => {
             KillTimer(fenster, TIMER_LAUFEND);
-            laufend_aktualisieren();
+            let mut prozesse = None;
+            laufend_aktualisieren(&mut prozesse);
             // Programm gestartet/beendet → evtl. HDR schalten
-            hdr_automatik();
+            hdr_automatik(&mut prozesse);
             // Alle 4 s nochmal nachsehen: Steam trägt "läuft" erst spät ein, und Programme im
             // Infobereich (Steam, Epic …) starten und enden ohne Fenster-Ereignis
             SetTimer(fenster, TIMER_STEAM, 4000, None);
@@ -135,8 +136,9 @@ pub(super) unsafe extern "system" fn steuer_ereignis(fenster: HWND, nachricht: u
             0
         }
         WM_TIMER if w == TIMER_STEAM => {
-            laufend_aktualisieren(); // Timer läuft weiter (alle 4 s)
-            hdr_automatik();
+            let mut prozesse = None;
+            laufend_aktualisieren(&mut prozesse); // Timer läuft weiter (alle 4 s)
+            hdr_automatik(&mut prozesse);
             hdr_icons_neu(); // HDR von außen umgeschaltet? (Windows-Einstellungen, Win+Alt+B)
             0
         }
@@ -165,7 +167,7 @@ pub(super) unsafe extern "system" fn steuer_ereignis(fenster: HWND, nachricht: u
             }
             mit_zustand(|z| {
                 for dock in z.docks.iter_mut() {
-                    puffer_freigeben(dock);
+                    dock.puffer = None;
                     ablage::abmelden(dock.fenster);
                     DestroyWindow(dock.fenster);
                 }
@@ -246,6 +248,11 @@ pub(super) unsafe extern "system" fn dock_ereignis(fenster: HWND, nachricht: u32
             });
             0
         }
+        WM_TIMER if w == TIMER_VORSCHAU => {
+            KillTimer(fenster, TIMER_VORSCHAU);
+            mit_dock(fenster, |dock| dock.wecken());
+            0
+        }
         WM_LBUTTONUP => {
             maus_losgelassen(fenster, l);
             0
@@ -261,6 +268,7 @@ pub(super) unsafe extern "system" fn dock_ereignis(fenster: HWND, nachricht: u32
         // Fenster wird zerstört, ohne dass WIR das wollten (z. B. Explorer-Neustart bei
         // "Nur Desktop"-Docks) → merken, damit es neu angelegt wird
         WM_DESTROY => {
+            ablage::abmelden(fenster); // sonst bleibt das Drop-Ziel im Speicher
             mit_dock(fenster, |dock| {
                 dock.fenster = null_mut();
                 dock.laeuft = false;

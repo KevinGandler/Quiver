@@ -115,6 +115,7 @@ pub(super) fn pfade_ersetzen(z: &mut Zustand, alt: &str, neu: &str) {
         for app in dock.apps.iter_mut().filter(|a| a.eintrag.pfad.eq_ignore_ascii_case(alt)) {
             app.eintrag.pfad = neu.to_string();
             app.ziel = laufend::ziel_von(neu);
+            app.ist_ordner = Path::new(neu).is_dir();
             app.gross = icons::lade_fuer(&app.eintrag);
             app.normal = None;
             geaendert = true;

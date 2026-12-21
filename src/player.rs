@@ -12,32 +12,27 @@ use crate::anim::{self, Feder};
 use crate::config::{self, Einstellungen, Kante};
 use crate::icons::Icon;
 use crate::medien::{self, Befehl, Stand};
-use crate::render::Rechteck;
+pub use crate::render::abstand_rund; // auch für lautstaerke.rs
+use crate::render::{self, pixel as pack, Bild, Rechteck, WM_MOUSELEAVE};
 use crate::schrift::{self, TextMaske};
 use crate::sprache::tr;
 use std::cell::RefCell;
-use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
 use std::time::Instant;
 use windows_sys::w;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, AC_SRC_ALPHA,
-    AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
-};
+use windows_sys::Win32::Graphics::Gdi::{GetDC, ReleaseDC, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
-};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const TIMER: usize = 1;
 const WM_MEDIEN: u32 = WM_APP + 21; // medien.rs: es gibt einen neuen Stand
-const WM_MOUSELEAVE: u32 = 0x02A3;
 const PAUSE_BLEIBT: f32 = 10.0; // "Nur beim Abspielen": so lange bleibt er nach Pause noch da
 
-/// Was das Dock dem Player bei jedem Bild mitteilt
+/// Was das Dock dem Player (und der Lautstärke) bei jedem Bild mitteilt
+#[derive(Clone)]
 pub struct Lage {
     pub dock: u32,
     pub fenster: HWND,  // Dock-Fenster (wird Besitzer des Players → liegt immer direkt drüber)
@@ -58,14 +53,101 @@ enum Teil {
     Leiste,
 }
 
-/// Fertiges Bild im Speicher (für UpdateLayeredWindow)
-struct Bild {
-    dc: HDC,
-    bitmap: HBITMAP,
-    altes: HGDIOBJ,
-    pixel: *mut u32,
-    breite: i32,
-    hoehe: i32,
+/// Unsichtbares, rahmenloses Fenster für eine Karte
+pub fn karten_fenster(klasse: *const u16) -> HWND {
+    unsafe {
+        CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            klasse,
+            klasse,
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            null_mut(),
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        )
+    }
+}
+
+/// Wo sitzt eine Karte der Größe `(b, h)` auf der `seite` des Docks `d`?
+pub fn neben(kante: Kante, seite: Kante, d: Rechteck, (b, h): (f32, f32), abstand: f32) -> (f32, f32) {
+    let rand_unten = kante == Kante::Unten;
+    let rand_rechts = kante == Kante::Rechts;
+    match (kante.waagrecht(), seite) {
+        (true, Kante::Links) => (d.x - abstand - b, if rand_unten { d.y + d.h - h } else { d.y }),
+        (true, Kante::Rechts) => (d.x + d.b + abstand, if rand_unten { d.y + d.h - h } else { d.y }),
+        (true, Kante::Oben) => (d.x + d.b / 2.0 - b / 2.0, d.y - abstand - h),
+        (true, Kante::Unten) => (d.x + d.b / 2.0 - b / 2.0, d.y + d.h + abstand),
+        (false, Kante::Oben) => (if rand_rechts { d.x + d.b - b } else { d.x }, d.y - abstand - h),
+        (false, Kante::Unten) => (if rand_rechts { d.x + d.b - b } else { d.x }, d.y + d.h + abstand),
+        (false, Kante::Links) => (d.x - abstand - b, d.y + d.h / 2.0 - h / 2.0),
+        (false, Kante::Rechts) => (d.x + d.b + abstand, d.y + d.h / 2.0 - h / 2.0),
+    }
+}
+
+/// Beim Erscheinen ein Stück vom Dock her gleiten — und immer im Bildschirm bleiben
+pub fn hereingleiten(
+    (mut x, mut y): (f32, f32),
+    seite: Kante,
+    sicht: f32,
+    (b, h): (f32, f32),
+    r: &RECT,
+    s: f32,
+) -> (f32, f32) {
+    let weg = (1.0 - sicht) * 14.0 * s;
+    match seite {
+        Kante::Links => x += weg,
+        Kante::Rechts => x -= weg,
+        Kante::Oben => y += weg,
+        Kante::Unten => y -= weg,
+    }
+    (
+        x.clamp(r.left as f32 + 4.0, (r.right as f32 - b - 4.0).max(r.left as f32 + 4.0)),
+        y.clamp(r.top as f32 + 4.0, (r.bottom as f32 - h - 4.0).max(r.top as f32 + 4.0)),
+    )
+}
+
+/// Karten-Fenster an seine Stelle setzen: über dem Dock, mit dieser Deckkraft (0..1)
+pub fn hinstellen(
+    fenster: HWND,
+    besitzer: &mut HWND,
+    oben: &mut bool,
+    lage: &Lage,
+    bild: &Bild,
+    (x, y): (f32, f32),
+    deck: f32,
+) {
+    unsafe {
+        // Besitzer = Dock: liegt dann immer direkt über ihm (auch "Nur Desktop")
+        if *besitzer != lage.fenster {
+            *besitzer = lage.fenster;
+            SetWindowLongPtrW(fenster, GWLP_HWNDPARENT, lage.fenster as isize);
+        }
+        if IsWindowVisible(fenster) == 0 || *oben != lage.oben {
+            *oben = lage.oben;
+            let ebene = if lage.oben { HWND_TOPMOST } else { HWND_NOTOPMOST };
+            SetWindowPos(fenster, ebene, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        let bildschirm = GetDC(null_mut());
+        let position = POINT { x: x.round() as i32, y: y.round() as i32 };
+        let groesse = SIZE { cx: bild.breite, cy: bild.hoehe };
+        let quelle = POINT { x: 0, y: 0 };
+        let mischung = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: (deck * 255.0) as u8,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        UpdateLayeredWindow(fenster, bildschirm, &position, &groesse, bild.dc(), &quelle, 0, &mischung, ULW_ALPHA);
+        ReleaseDC(null_mut(), bildschirm);
+        if IsWindowVisible(fenster) == 0 {
+            ShowWindow(fenster, SW_SHOWNOACTIVATE);
+        }
+    }
 }
 
 /// Wo was auf der Karte sitzt (Pixel)
@@ -95,9 +177,9 @@ struct Player {
     pause_seit: Option<Instant>,
     sicht: Feder,
     bild: Option<Bild>,
-    puffer: Vec<u32>,        // fertiges Bild
-    grund: Vec<u32>,         // Karte ohne Inhalt (ändert sich nur mit Farben/Größe)
-    grund_kennung: [u32; 8], // wofür `grund` gemalt wurde
+    puffer: Vec<u32>,         // fertiges Bild
+    grund: Vec<u32>,          // Karte ohne Inhalt (ändert sich nur mit Farben/Größe)
+    grund_kennung: [u32; 10], // wofür `grund` gemalt wurde
 
     // Farben (0–255, fließen weich zur neuen Farbe)
     flaeche: [[f32; 3]; 16], // 4×4 Cover-Farben
@@ -125,9 +207,12 @@ struct Player {
     belebt: Feder, // 0..1 sanft: spielt gerade (Glanz, Perlen, Herzschlag)
     zeit: f32,     // läuft beim Spielen (Schimmer, Ringe, Pulse …)
     dt: f32,
-    saeulen: Vec<Feder>,    // Spektrum: eine Feder pro Balken
-    perlen: Vec<Feder>,     // Perlen: eine Feder pro Punkt
-    spiel_wechsel: Instant, // wann zuletzt Play/Pause (Spektrum wächst gestaffelt)
+    saeulen: Vec<Feder>,                           // Spektrum: eine Feder pro Balken
+    perlen: Vec<Feder>,                            // Perlen: eine Feder pro Punkt
+    federn_laufen: bool,                           // Spektrum/Perlen: beim letzten Malen noch in Bewegung
+    zeit_texte: Option<((u64, u64), [String; 3])>, // Sekunde → Position, Dauer, "Position / Dauer"
+    nachsehen: u8,                                 // Start: Dock-Fenster noch unsichtbar → ein paar Mal nachsehen
+    spiel_wechsel: Instant,                        // wann zuletzt Play/Pause (Spektrum wächst gestaffelt)
     lief: bool,
     blitz: Feder,                       // Herzschlag: Griff blitzt kurz auf
     platz: f32,                         // Platz, den der Player zwischen Dock und Rand braucht
@@ -150,6 +235,25 @@ thread_local! {
     static PLATZ: std::cell::Cell<(u32, f32)> = const { std::cell::Cell::new((0, 0.0)) };
     /// Wo die Player-Karte gerade auf dem Bildschirm ist (Dock, Rechteck) — andere Docks dürfen da nicht hin
     static KARTE: std::cell::Cell<Option<(u32, Rechteck)>> = const { std::cell::Cell::new(None) };
+    /// (Dock, Seite, belegter Platz samt Lücke) — die Lautstärke reiht sich dahinter ein
+    static AUSSEN: std::cell::Cell<Option<(u32, Kante, f32)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Für die Lautstärke: Sitzt der Player auf derselben Seite, das Dock-Rechteck um ihn verlängern
+pub fn weiter_aussen(dock: u32, seite: Kante, d: Rechteck) -> Rechteck {
+    let Some((_, _, p)) = AUSSEN.with(|a| a.get()).filter(|a| a.0 == dock && a.1 == seite) else { return d };
+    match seite {
+        Kante::Links => Rechteck { x: d.x - p, b: d.b + p, ..d },
+        Kante::Rechts => Rechteck { b: d.b + p, ..d },
+        Kante::Oben => Rechteck { y: d.y - p, h: d.h + p, ..d },
+        Kante::Unten => Rechteck { h: d.h + p, ..d },
+    }
+}
+
+fn aussen_setzen(neu: Option<(u32, Kante, f32)>) {
+    if AUSSEN.with(|a| a.replace(neu)) != neu {
+        crate::lautstaerke::wecken(); // sitzt dahinter → rückt mit
+    }
 }
 
 /// Wo der Player gerade sichtbar ist (an welchem Dock, wo auf dem Bildschirm)
@@ -188,36 +292,14 @@ fn mit<T>(f: impl FnOnce(&mut Player) -> T) -> Option<T> {
 }
 
 pub fn klasse_anmelden() {
-    unsafe {
-        let mut k: WNDCLASSW = std::mem::zeroed();
-        k.lpfnWndProc = Some(fenster_proc);
-        k.hInstance = GetModuleHandleW(null());
-        k.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
-        k.lpszClassName = w!("QuiverPlayer");
-        RegisterClassW(&k);
-    }
+    render::klasse_anmelden(w!("QuiverPlayer"), Some(fenster_proc));
 }
 
 /// Nach dem (Neu-)Laden der Config: Player an, aus oder an ein anderes Dock
 pub fn einrichten(cfg: Option<config::Player>) {
     let neu = PLAYER.with(|p| p.borrow().is_none());
     if neu && cfg.is_some() {
-        let fenster = unsafe {
-            CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                w!("QuiverPlayer"),
-                w!("Quiver Player"),
-                WS_POPUP,
-                0,
-                0,
-                1,
-                1,
-                null_mut(),
-                null_mut(),
-                GetModuleHandleW(null()),
-                null(),
-            )
-        };
+        let fenster = karten_fenster(w!("QuiverPlayer"));
         if fenster.is_null() {
             return;
         }
@@ -227,6 +309,14 @@ pub fn einrichten(cfg: Option<config::Player>) {
         let an = cfg.is_some();
         if p.cfg.as_ref().map(|c| c.dock) != cfg.as_ref().map(|c| c.dock) {
             p.lage = None; // anderes Dock → auf dessen Meldung warten
+                           // Vom alten Dock lösen: Wird es gelöscht, nähme Windows unser Fenster sonst mit
+            p.besitzer = null_mut();
+            unsafe {
+                SetWindowLongPtrW(p.fenster, GWLP_HWNDPARENT, 0);
+            }
+            // Das alte Dock darf wieder an den Rand
+            p.platz = 0.0;
+            PLATZ.set((0, 0.0));
         }
         p.cfg = cfg;
         medien::senden(Befehl::An(an), p.fenster as isize, WM_MEDIEN);
@@ -239,6 +329,17 @@ pub fn gehoert(dock: u32) -> bool {
     mit(|p| p.cfg.as_ref().is_some_and(|c| c.dock == dock)).unwrap_or(false)
 }
 
+/// Farben des Covers, falls gerade eins da ist: Fläche (4×4), Akzent, Stärke 0..1.
+/// (Die Lautstärke-Karte färbt sich damit passend ein.)
+pub fn cover_farben() -> Option<([[f32; 3]; 16], [f32; 3], f32)> {
+    mit(|p| (p.cfg.is_some() && p.mit_cover.wert > 0.0).then_some((p.flaeche, p.akzent, p.mit_cover.wert))).flatten()
+}
+
+/// Das Dock hat sich versteckt oder gezeigt → Player neu hinstellen
+pub fn nachruecken() {
+    mit(|p| p.wecken());
+}
+
 /// Ist die Maus gerade auf dem Player dieses Docks? (dann fährt ein Auto-Ausblenden-Dock nicht weg)
 pub fn maus_drauf(dock: u32) -> bool {
     mit(|p| p.drin && p.lage.as_ref().is_some_and(|l| l.dock == dock)).unwrap_or(false)
@@ -248,13 +349,27 @@ pub fn maus_drauf(dock: u32) -> bool {
 pub fn dock_lage(lage: Lage) {
     mit(|p| {
         if p.cfg.as_ref().is_some_and(|c| c.dock == lage.dock) {
+            // Fenster weg? (Explorer-Neustart nimmt Docks auf dem Desktop samt Player mit) → neues
+            if unsafe { IsWindow(p.fenster) } == 0 {
+                p.fenster = karten_fenster(w!("QuiverPlayer"));
+                p.besitzer = null_mut();
+                p.takt_ms = 0;
+                p.befehl(Befehl::An(true));
+            }
+            // Ändert sich am Bild selbst etwas? Lage und Deckkraft allein brauchen kein neues Malen
+            let dicke = |l: &Lage| if l.kante.waagrecht() { l.rect.h } else { l.rect.b };
+            let gleiches_bild = p
+                .lage
+                .as_ref()
+                .is_some_and(|a| a.s == lage.s && a.kante == lage.kante && dicke(a) == dicke(&lage) && a.e == lage.e);
             p.lage = Some(lage);
             // Nur verschieben (das Bild malt der eigene Takt) — sonst würde bei jedem Dock-Bild
             // doppelt gemalt und beides zusammen ruckelt
-            if p.bild.is_some() && p.sicht.wert > 0.0 {
-                p.zeigen();
+            let fliegt = p.bild.is_some() && p.sicht.wert > 0.0 && p.zeigen();
+            let ruhig = gleiches_bild && p.bild.is_some() && p.sicht.wert >= 1.0 && p.soll_zeigen();
+            if fliegt || !ruhig {
+                p.wecken();
             }
-            p.wecken();
         }
     });
 }
@@ -275,13 +390,7 @@ unsafe extern "system" fn fenster_proc(fenster: HWND, msg: u32, w: WPARAM, l: LP
             if !p.drin {
                 p.drin = true;
                 p.lauftext_seit = Instant::now();
-                let mut t = TRACKMOUSEEVENT {
-                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                    dwFlags: TME_LEAVE,
-                    hwndTrack: fenster,
-                    dwHoverTime: 0,
-                };
-                TrackMouseEvent(&mut t);
+                render::maus_verlassen_melden(fenster);
             }
             p.maus = (x, y);
             p.maus_bewegt();
@@ -293,6 +402,18 @@ unsafe extern "system" fn fenster_proc(fenster: HWND, msg: u32, w: WPARAM, l: LP
                 p.hover = None;
             }
             p.wecken();
+        })
+        .is_some(),
+        // Ziehen abgebrochen (z. B. UAC-Fenster) → nicht hängen bleiben
+        WM_CAPTURECHANGED => mit(|p| {
+            if p.ziehen.is_some() || p.gedrueckt.is_some() {
+                p.ziehen = None;
+                p.gedrueckt = None;
+                if !p.drin {
+                    p.hover = None;
+                }
+                p.wecken();
+            }
         })
         .is_some(),
         WM_SETCURSOR => {
@@ -348,7 +469,7 @@ impl Player {
             bild: None,
             puffer: Vec::new(),
             grund: Vec::new(),
-            grund_kennung: [0; 8],
+            grund_kennung: [0; 10],
             flaeche: [[0.0; 3]; 16],
             flaeche_ziel: [[0.0; 3]; 16],
             akzent: [255.0; 3],
@@ -373,6 +494,9 @@ impl Player {
             dt: 0.0,
             saeulen: Vec::new(),
             perlen: Vec::new(),
+            federn_laufen: false,
+            zeit_texte: None,
+            nachsehen: 0,
             spiel_wechsel: Instant::now(),
             lief: false,
             blitz: Feder::neu(0.0),
@@ -398,10 +522,14 @@ impl Player {
         // Flüssige Animation: im Bildschirmtakt der Hauptschleife (siehe braucht_bild)
         self.fluessig = ms == 16;
         let ms = if self.fluessig { 500 } else { ms }; // Timer nur als Wecker im Hintergrund
-        if self.takt_ms != ms {
+        if self.takt_ms != ms || ms == 0 {
             self.takt_ms = ms;
             unsafe {
-                SetTimer(self.fenster, TIMER, ms, None);
+                if ms == 0 {
+                    KillTimer(self.fenster, TIMER); // Ruhe: erst ein Ereignis weckt uns wieder
+                } else {
+                    SetTimer(self.fenster, TIMER, ms, None);
+                }
             }
         }
     }
@@ -563,6 +691,9 @@ impl Player {
         self.letztes = jetzt;
 
         let soll = self.soll_zeigen();
+        if soll {
+            self.nachsehen = 0;
+        }
         self.platz_melden(soll);
         let mut bewegt = self.sicht.schritt(if soll { 1.0 } else { 0.0 }, dt, anim::SANFT, 0.004);
         if !soll && self.sicht.wert <= 0.0 {
@@ -570,23 +701,22 @@ impl Player {
             unsafe {
                 ShowWindow(self.fenster, SW_HIDE);
             }
-            self.bild_freigeben();
+            self.bild = None;
             self.grund = Vec::new();
             self.puffer = Vec::new();
             self.texte.clear();
             self.seite_alt = None; // beim nächsten Erscheinen nicht von der alten Stelle herfliegen
             self.flug = None;
-            let ms = if self.cfg.is_some() { 500 } else { 0 };
             KARTE.with(|k| k.set(None));
-            if ms == 0 {
-                unsafe {
-                    KillTimer(self.fenster, TIMER);
-                }
-                self.takt_ms = 0;
-                self.fluessig = false;
-            } else {
-                self.takt_setzen(ms);
-            }
+            aussen_setzen(None);
+            // Ganz weg: schlafen (das Dock weckt uns wieder). Ausnahme: Das Dock will sichtbar
+            // sein, sein Fenster ist es aber noch nicht (Start) → kurz nochmal nachsehen (≤ 3 s)
+            let gleich = self.cfg.is_some()
+                && self.lage.as_ref().is_some_and(|l| l.deck > 0.02 && unsafe { IsWindowVisible(l.fenster) } == 0)
+                && self.nachsehen < 10;
+            self.nachsehen += gleich as u8;
+            self.takt_ms = 0; // neu stellen, auch wenn der Abstand derselbe ist
+            self.takt_setzen(if gleich { 300 } else { 0 });
             return;
         }
 
@@ -621,8 +751,6 @@ impl Player {
             self.phase = (self.phase + dt * std::f32::consts::TAU * tempo) % std::f32::consts::TAU;
             self.zeit += dt;
         }
-        // Spektrum/Perlen: bewegen sich ihre Federn noch?
-        bewegt |= self.saeulen.iter().chain(self.perlen.iter()).any(|f| (f.wert - f.wert.round()).abs() > 0.01);
         let leiste_an = self.hover == Some(Teil::Leiste) || self.ziehen.is_some();
         bewegt |= self.leiste_hover.schritt(leiste_an as u8 as f32, dt, anim::ZOOM, 0.01);
         // Farben fließen weich zum Ziel
@@ -645,8 +773,12 @@ impl Player {
             }
         }
         bewegt |= farbe_bewegt;
+        if farbe_bewegt || (self.mit_cover.wert > 0.0 && self.mit_cover.wert < 1.0) {
+            crate::lautstaerke::wecken(); // färbt sich mit
+        }
 
         let lauftext = self.malen();
+        bewegt |= self.federn_laufen; // Spektrum/Perlen (erst beim Malen bewegt)
         let fliegt = self.zeigen();
 
         // Nächster Takt: flüssig solange sich was bewegt, sonst gemütlich
@@ -655,9 +787,18 @@ impl Player {
         } else if spielt {
             50 // Equalizer-Balken + Fortschritt
         } else {
-            500
+            0
         };
-        self.takt_setzen(ms);
+        // Pausiert und "Nur beim Abspielen": genau einmal wecken, wenn er verschwinden soll
+        let immer = self.cfg.as_ref().is_some_and(|c| c.immer);
+        match self.pause_seit {
+            Some(seit) if ms == 0 && soll && !immer && !self.drin => {
+                let rest = (PAUSE_BLEIBT - seit.elapsed().as_secs_f32()).max(0.0);
+                self.takt_ms = 0;
+                self.takt_setzen((rest * 1000.0) as u32 + 20);
+            }
+            _ => self.takt_setzen(ms),
+        }
     }
 
     /// Fortschritts-Stil: 0 Gerade, 1 Welle, 2 Glanz, 3 Spektrum, 4 Perlen, 5 Helix, 6 Herzschlag
@@ -699,29 +840,9 @@ impl Player {
         let abstand = 10.0 * s;
         let d = lage.rect;
         let seite = self.cfg.as_ref().map_or(Kante::Rechts, |c| c.seite);
-        let rand_unten = lage.kante == Kante::Unten;
-        let rand_rechts = lage.kante == Kante::Rechts;
-        let (mut x, mut y) = match (lage.kante.waagrecht(), seite) {
-            (true, Kante::Links) => (d.x - abstand - b, if rand_unten { d.y + d.h - h } else { d.y }),
-            (true, Kante::Rechts) => (d.x + d.b + abstand, if rand_unten { d.y + d.h - h } else { d.y }),
-            (true, Kante::Oben) => (d.x + d.b / 2.0 - b / 2.0, d.y - abstand - h),
-            (true, Kante::Unten) => (d.x + d.b / 2.0 - b / 2.0, d.y + d.h + abstand),
-            (false, Kante::Oben) => (if rand_rechts { d.x + d.b - b } else { d.x }, d.y - abstand - h),
-            (false, Kante::Unten) => (if rand_rechts { d.x + d.b - b } else { d.x }, d.y + d.h + abstand),
-            (false, Kante::Links) => (d.x - abstand - b, d.y + d.h / 2.0 - h / 2.0),
-            (false, Kante::Rechts) => (d.x + d.b + abstand, d.y + d.h / 2.0 - h / 2.0),
-        };
-        // Beim Erscheinen ein Stück vom Dock her gleiten
-        let weg = (1.0 - self.sicht.wert) * 14.0 * s;
-        match seite {
-            Kante::Links => x += weg,
-            Kante::Rechts => x -= weg,
-            Kante::Oben => y += weg,
-            Kante::Unten => y -= weg,
-        }
         let r = lage.bereich;
-        x = x.clamp(r.left as f32 + 4.0, (r.right as f32 - b - 4.0).max(r.left as f32));
-        y = y.clamp(r.top as f32 + 4.0, (r.bottom as f32 - h - 4.0).max(r.top as f32));
+        let platz = neben(lage.kante, seite, d, (b, h), abstand);
+        let (mut x, mut y) = hereingleiten(platz, seite, self.sicht.wert, (b, h), &r, s);
         let deck = (self.sicht.wert * lage.deck).clamp(0.0, 1.0);
 
         // Andere Seite gewählt? Nicht springen, sondern ums Dock herum hingleiten
@@ -749,104 +870,12 @@ impl Player {
         }
         self.pos = (x, y);
         KARTE.with(|k| k.set(Some((lage.dock, Rechteck { x, y, b, h }))));
+        let laengs = if matches!(seite, Kante::Links | Kante::Rechts) { b } else { h };
+        aussen_setzen(Some((lage.dock, seite, (laengs + abstand) * self.sicht.wert)));
         let fliegt = self.flug.is_some();
 
-        unsafe {
-            // Besitzer = Dock: liegt dann immer direkt über ihm (auch "Nur Desktop")
-            if self.besitzer != lage.fenster {
-                self.besitzer = lage.fenster;
-                SetWindowLongPtrW(self.fenster, GWLP_HWNDPARENT, lage.fenster as isize);
-            }
-            if IsWindowVisible(self.fenster) == 0 || self.oben != lage.oben {
-                self.oben = lage.oben;
-                let ebene = if lage.oben { HWND_TOPMOST } else { HWND_NOTOPMOST };
-                SetWindowPos(self.fenster, ebene, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            }
-            let bildschirm = GetDC(null_mut());
-            let position = POINT { x: x.round() as i32, y: y.round() as i32 };
-            let groesse = SIZE { cx: bild.breite, cy: bild.hoehe };
-            let quelle = POINT { x: 0, y: 0 };
-            let mischung = BLENDFUNCTION {
-                BlendOp: AC_SRC_OVER as u8,
-                BlendFlags: 0,
-                SourceConstantAlpha: (deck * 255.0) as u8,
-                AlphaFormat: AC_SRC_ALPHA as u8,
-            };
-            UpdateLayeredWindow(
-                self.fenster,
-                bildschirm,
-                &position,
-                &groesse,
-                bild.dc,
-                &quelle,
-                0,
-                &mischung,
-                ULW_ALPHA,
-            );
-            ReleaseDC(null_mut(), bildschirm);
-            if IsWindowVisible(self.fenster) == 0 {
-                ShowWindow(self.fenster, SW_SHOWNOACTIVATE);
-            }
-        }
+        hinstellen(self.fenster, &mut self.besitzer, &mut self.oben, lage, bild, (x, y), deck);
         fliegt
-    }
-
-    fn bild_bereit(&mut self, breite: i32, hoehe: i32) -> bool {
-        if self.bild.as_ref().is_some_and(|b| b.breite == breite && b.hoehe == hoehe) {
-            return true;
-        }
-        self.bild_freigeben();
-        unsafe {
-            let bildschirm = GetDC(null_mut());
-            let dc = CreateCompatibleDC(bildschirm);
-            ReleaseDC(null_mut(), bildschirm);
-            let mut info: BITMAPINFO = std::mem::zeroed();
-            info.bmiHeader = BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: breite,
-                biHeight: -hoehe,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB,
-                biSizeImage: 0,
-                biXPelsPerMeter: 0,
-                biYPelsPerMeter: 0,
-                biClrUsed: 0,
-                biClrImportant: 0,
-            };
-            let mut zeiger: *mut c_void = null_mut();
-            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut zeiger, null_mut(), 0);
-            if bitmap.is_null() || zeiger.is_null() {
-                DeleteDC(dc);
-                return false;
-            }
-            let altes = SelectObject(dc, bitmap);
-            self.bild = Some(Bild { dc, bitmap, altes, pixel: zeiger as *mut u32, breite, hoehe });
-        }
-        true
-    }
-
-    fn bild_freigeben(&mut self) {
-        if let Some(b) = self.bild.take() {
-            unsafe {
-                SelectObject(b.dc, b.altes);
-                DeleteObject(b.bitmap);
-                DeleteDC(b.dc);
-            }
-        }
-    }
-
-    /// Text-Maske aus dem Zwischenspeicher (oder neu)
-    fn text(&mut self, text: &str, px: f32, gewicht: i32) -> usize {
-        let groesse = (px * 10.0) as u32 + gewicht as u32 * 10_000;
-        if let Some(i) = self.texte.iter().position(|(t, g, _)| t == text && *g == groesse) {
-            return i;
-        }
-        if self.texte.len() > 24 {
-            self.texte.remove(0); // Uhrzeiten ändern sich laufend
-        }
-        self.texte.push((text.to_string(), groesse, schrift::maske(text, px, gewicht)));
-        self.texte.len() - 1
     }
 
     // ── Malen ──────────────────────────────────────────────
@@ -877,11 +906,22 @@ impl Player {
             q(mc * 1000.0),
             self.flaeche.iter().flatten().fold(0u32, |h, v| h.wrapping_mul(31).wrapping_add(q(*v))),
             hell_schrift as u32,
-            0,
+            hoch as u32,
+            s.to_bits(), // mit cover.b: alles, wovon der Cover-Schatten abhängt
+            a.cover.b.to_bits(),
         ];
         if self.grund_kennung != kennung || self.grund.len() != (bb * hh) as usize {
             self.grund_kennung = kennung;
             self.grund = karte(bb, hh, radius, rand_breite, hg, rand, &self.flaeche, mc, hell_schrift, hoch);
+            // Weicher Cover-Schatten: mehrere, nach außen immer blassere Schichten, leicht nach unten
+            let c = a.cover;
+            let cover_r = (c.b * 0.14).max(4.0 * s);
+            let mut l = Mal { pixel: &mut self.grund, b: bb, h: hh };
+            for i in 0..6 {
+                let um = (i as f32 + 1.0) * 1.2 * s;
+                let r = Rechteck { y: c.y + 1.5 * s + um * 0.5, ..c.vergroessert(um * 0.6) };
+                l.rundrect(r, cover_r + um * 0.6, [0.0; 3], 0.045);
+            }
         }
         let mut puffer = std::mem::take(&mut self.puffer);
         puffer.clear();
@@ -895,15 +935,9 @@ impl Player {
             standard_akzent(&stil)
         };
 
-        // 2) Cover (mit weichem Schatten, abgerundet), beim Liedwechsel überblendet
+        // 2) Cover (abgerundet; der Schatten steckt schon in `grund`), beim Liedwechsel überblendet
         let c = a.cover;
         let cover_r = (c.b * 0.14).max(4.0 * s);
-        // Weicher Schatten: mehrere, nach außen immer blassere Schichten, leicht nach unten
-        for i in 0..6 {
-            let um = (i as f32 + 1.0) * 1.2 * s;
-            let r = Rechteck { y: c.y + 1.5 * s + um * 0.5, ..c.vergroessert(um * 0.6) };
-            l.rundrect(r, cover_r + um * 0.6, [0.0; 3], 0.045);
-        }
         let seite = c.b.round() as i32;
         if let Some((_, klein)) = self.cover.as_mut() {
             if klein.breite != seite {
@@ -930,9 +964,13 @@ impl Player {
             l.note(c, schrift_farbe, 0.55 * deck_alt);
         }
 
-        let stand = self.stand.clone();
+        self.federn_laufen = false;
+        let stand = self.stand.as_ref(); // geliehen statt kopiert
+        let aktiv = [stand.is_some_and(|s| s.kann_zurueck), stand.is_some(), stand.is_some_and(|s| s.kann_weiter)];
+        let hat_stand = stand.is_some();
+        let spur = stand.filter(|s| s.dauer > 0.0).map(|s| (s.position_jetzt() / s.dauer).clamp(0.0, 1.0) as f32);
         // Equalizer: drei hüpfende Balken unten rechts auf dem Cover
-        if let Some(st) = stand.as_ref().filter(|s| s.spielt || self.pp.wert > 0.01) {
+        if let Some(st) = stand.filter(|s| s.spielt || self.pp.wert > 0.01) {
             let t = self.lauftext_seit.elapsed().as_secs_f32() + 100.0;
             let bh = (c.h * 0.16).min(13.0 * s);
             let (bx, by) = (c.x + c.b - 7.0 * s - bh * 1.15, c.y + c.h - 7.0 * s - bh);
@@ -953,53 +991,51 @@ impl Player {
         }
 
         // 3) Texte
-        let (titel, kuenstler) = match &stand {
-            Some(s) => (
-                if s.titel.is_empty() { tr("Unbekannter Titel").to_string() } else { s.titel.clone() },
-                s.kuenstler.clone(),
-            ),
-            None => (tr("Gerade läuft nichts").to_string(), tr("Spiel Musik oder ein Video ab").to_string()),
+        let (titel, kuenstler): (&str, &str) = match stand {
+            Some(s) => (if s.titel.is_empty() { tr("Unbekannter Titel") } else { &s.titel }, &s.kuenstler),
+            None => (tr("Gerade läuft nichts"), tr("Spiel Musik oder ein Video ab")),
         };
-        let zeit = stand.as_ref().filter(|s| s.dauer > 0.0).map(|s| {
+        // Zeit-Texte nur neu schreiben, wenn sich die angezeigte Sekunde ändert
+        let zeit = stand.filter(|s| s.dauer > 0.0).map(|s| {
             let pos = self.ziehen.map_or(s.position_jetzt(), |a| a as f64 * s.dauer);
-            (zeit_text(pos), zeit_text(s.dauer))
+            let sekunden = (pos.max(0.0) as u64, s.dauer as u64);
+            if self.zeit_texte.as_ref().is_none_or(|(alt, _)| *alt != sekunden) {
+                let (p, d) = (zeit_text(pos), zeit_text(s.dauer));
+                let beide = format!("{p} / {d}");
+                self.zeit_texte = Some((sekunden, [p, d, beide]));
+            }
         });
+        let zeit = zeit.and(self.zeit_texte.as_ref()).map(|(_, t)| t);
         let mut lauftext = false;
         let text_x = a.text_x;
         let mut kuenstler_b = a.text_b;
         // Zeit (Quer: rechts in der Künstler-Zeile, Hoch: unter der Leiste)
-        if let Some((pos, dauer)) = &zeit {
+        if let Some([pos, dauer, beide]) = zeit {
             if hoch {
-                let i = self.text(pos, a.zeit_px, 500);
-                let m = &self.texte[i].2;
+                let m = text_maske(&mut self.texte, pos, a.zeit_px, 500);
                 l.text(m, text_x, a.zeit_y, (text_x, text_x + a.text_b), 0.0, schrift_farbe, 0.55, false);
-                let i = self.text(dauer, a.zeit_px, 500);
-                let m = &self.texte[i].2;
+                let m = text_maske(&mut self.texte, dauer, a.zeit_px, 500);
                 let x = text_x + a.text_b - m.breite as f32;
                 l.text(m, x, a.zeit_y, (x, x + m.breite as f32), 0.0, schrift_farbe, 0.55, false);
             } else {
-                let z = format!("{pos} / {dauer}");
-                let i = self.text(&z, a.zeit_px, 500);
-                let m = &self.texte[i].2;
+                let m = text_maske(&mut self.texte, beide, a.zeit_px, 500);
                 let x = text_x + a.text_b - m.breite as f32;
                 let y = a.kuenstler_y + (a.kuenstler_px - a.zeit_px) * 0.55;
                 l.text(m, x, y, (x, x + m.breite as f32), 0.0, schrift_farbe, 0.5, false);
                 kuenstler_b -= m.breite as f32 + 10.0 * s;
             }
         }
-        let i = self.text(&titel, a.titel_px, 600);
-        let breite = self.texte[i].2.breite as f32;
+        let m = text_maske(&mut self.texte, titel, a.titel_px, 600);
+        let breite = m.breite as f32;
         let versatz = if breite > a.text_b && self.drin {
             lauftext = true;
             lauf_versatz(self.lauftext_seit.elapsed().as_secs_f32(), breite - a.text_b, s)
         } else {
             0.0
         };
-        let m = &self.texte[i].2;
         l.text(m, text_x, a.titel_y, (text_x, text_x + a.text_b), versatz, schrift_farbe, 1.0, breite > a.text_b);
         if !kuenstler.is_empty() {
-            let i = self.text(&kuenstler, a.kuenstler_px, 400);
-            let m = &self.texte[i].2;
+            let m = text_maske(&mut self.texte, kuenstler, a.kuenstler_px, 400);
             let zu_lang = m.breite as f32 > kuenstler_b;
             l.text(
                 m,
@@ -1014,21 +1050,16 @@ impl Player {
         }
 
         // 4) Fortschritt
-        if let Some(st) = stand.as_ref().filter(|s| s.dauer > 0.0) {
-            let anteil = self.ziehen.unwrap_or((st.position_jetzt() / st.dauer).clamp(0.0, 1.0) as f32);
+        if let Some(spur) = spur {
+            let anteil = self.ziehen.unwrap_or(spur);
             self.fortschritt_malen(&mut l, a.leiste, anteil, s, akzent, schrift_farbe);
-        } else if stand.is_some() {
+        } else if hat_stand {
             // Livestream / ohne Länge: ruhige, leere Bahn
             let r = a.leiste;
             l.rundrect(Rechteck { x: r.x, y: r.y - r.h / 2.0, b: r.b, h: r.h }, r.h / 2.0, schrift_farbe, 0.1);
         }
 
         // 5) Knöpfe
-        let aktiv = [
-            stand.as_ref().is_some_and(|s| s.kann_zurueck),
-            stand.is_some(),
-            stand.as_ref().is_some_and(|s| s.kann_weiter),
-        ];
         for i in 0..3 {
             let (mx, my, d) = a.knoepfe[i];
             let hover = self.knopf[i].wert;
@@ -1058,10 +1089,7 @@ impl Player {
             }
         }
         // Fertiges Bild ins Fenster-Bild kopieren
-        if self.bild_bereit(bb, hh) {
-            let b = self.bild.as_ref().unwrap();
-            unsafe { std::slice::from_raw_parts_mut(b.pixel, puffer.len()) }.copy_from_slice(&puffer);
-        }
+        Bild::fuellen(&mut self.bild, bb, hh, &puffer);
         self.puffer = puffer;
         lauftext
     }
@@ -1145,7 +1173,7 @@ impl Player {
                     } else {
                         self.saeulen[i].wert > 0.5 && seit < (n - i) as f32 * 0.013
                     };
-                    self.saeulen[i].schritt(ziel as u8 as f32, self.dt, anim::POP, 0.002);
+                    self.federn_laufen |= self.saeulen[i].schritt(ziel as u8 as f32, self.dt, anim::POP, 0.002);
                     let f = self.saeulen[i].wert.max(0.0);
                     let ton = 0.5
                         + 0.5
@@ -1166,7 +1194,7 @@ impl Player {
                 for i in 0..n {
                     let x = x0 + i as f32 * abst;
                     let drin = x <= k;
-                    self.perlen[i].schritt(drin as u8 as f32, self.dt, anim::POP, 0.002);
+                    self.federn_laufen |= self.perlen[i].schritt(drin as u8 as f32, self.dt, anim::POP, 0.002);
                     let f = self.perlen[i].wert;
                     if drin {
                         let welle = 0.5 + 0.5 * (i as f32 * 0.7 - t * 7.0).sin();
@@ -1279,6 +1307,19 @@ impl Player {
     }
 }
 
+/// Text-Maske aus dem Zwischenspeicher (oder neu)
+fn text_maske<'a>(texte: &'a mut Vec<(String, u32, TextMaske)>, text: &str, px: f32, gewicht: i32) -> &'a TextMaske {
+    let groesse = (px * 10.0) as u32 + gewicht as u32 * 10_000;
+    let i = texte.iter().position(|(t, g, _)| t == text && *g == groesse).unwrap_or_else(|| {
+        if texte.len() > 24 {
+            texte.remove(0); // Uhrzeiten ändern sich laufend
+        }
+        texte.push((text.to_string(), groesse, schrift::maske(text, px, gewicht)));
+        texte.len() - 1
+    });
+    &texte[i].2
+}
+
 /// Griff als senkrechte Pille mit feinem Schatten (wird beim Hover/Ziehen größer)
 fn griff_pille(l: &mut Mal, k: f32, y: f32, s: f32, lh: f32, farbe: [f32; 3]) {
     let (gb, gh) = ((4.0 + 1.0 * lh) * s, (13.0 + 5.0 * lh) * s);
@@ -1287,17 +1328,17 @@ fn griff_pille(l: &mut Mal, k: f32, y: f32, s: f32, lh: f32, farbe: [f32; 3]) {
     l.rundrect(griff, gb / 2.0, farbe, 1.0);
 }
 
-fn glatt(t: f32) -> f32 {
+pub fn glatt(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Umzug auf eine andere Seite
-struct Flug {
-    von: (f32, f32),
-    start: Instant,
-    richtung: f32, // +1 im Uhrzeigersinn ums Dock, −1 dagegen
-    dauer: f32,
+/// Umzug auf eine andere Seite (auch von der Lautstärke-Karte benutzt)
+pub struct Flug {
+    pub von: (f32, f32),
+    pub start: Instant,
+    pub richtung: f32, // +1 im Uhrzeigersinn ums Dock, −1 dagegen
+    pub dauer: f32,
 }
 
 /// Umlaufbahn ums Dock: ein abgerundetes Rechteck, auf dem die Mitte der Karte in jeder Ruhelage
@@ -1392,7 +1433,7 @@ fn sanft(t: f32) -> f32 {
 }
 
 /// Position beim Seitenwechsel (`von`/`ziel` = linke obere Ecke der Karte), `t` 0..1
-fn flug_punkt(
+pub fn flug_punkt(
     von: (f32, f32),
     ziel: (f32, f32),
     dock: Rechteck,
@@ -1418,7 +1459,7 @@ fn flug_punkt(
 
 /// In welche Richtung ums Dock? Die kürzere — außer sie führt aus dem Bildschirm (z. B. unter einem
 /// Dock am unteren Rand durch). Gibt (Richtung, Weglänge) zurück.
-fn flug_richtung(
+pub fn flug_richtung(
     von: (f32, f32),
     ziel: (f32, f32),
     dock: Rechteck,
@@ -1442,12 +1483,6 @@ fn flug_richtung(
     let richtung = if passt(kurz) || !passt(lang) { kurz } else { lang };
     let weg = if richtung > 0.0 { vor } else { um.laenge() - vor };
     (richtung, weg)
-}
-
-impl Drop for Player {
-    fn drop(&mut self) {
-        self.bild_freigeben();
-    }
 }
 
 /// Cover genau auf `seite` Pixel bringen — kleine Vorschaubilder (z. B. 120 px) werden weich vergrößert
@@ -1583,16 +1618,16 @@ fn lauf_versatz(t: f32, ueber: f32, s: f32) -> f32 {
     }
 }
 
-fn helligkeit(c: [f32; 3]) -> f32 {
+pub fn helligkeit(c: [f32; 3]) -> f32 {
     c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11
 }
 
-fn mische3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+pub fn mische3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 }
 
 /// Akzent ohne Cover: kräftige Rand-Farbe des Looks, sonst die Schriftfarbe (weiß / dunkel)
-fn standard_akzent(stil: &crate::dock::Stil) -> [f32; 3] {
+pub fn standard_akzent(stil: &crate::dock::Stil) -> [f32; 3] {
     [stil.akzent.r as f32, stil.akzent.g as f32, stil.akzent.b as f32]
 }
 
@@ -1633,7 +1668,7 @@ fn farben_aus(cover: &Icon) -> ([[f32; 3]; 16], [f32; 3]) {
 /// Die leere Karte: Dock-Hintergrund, nach dem Cover eingefärbt (links/oben stärker), feiner Glanz
 /// oben, Rand wie beim Dock.
 #[allow(clippy::too_many_arguments)]
-fn karte(
+pub fn karte(
     b: i32,
     h: i32,
     radius: f32,
@@ -1705,21 +1740,8 @@ fn karte(
     pixel
 }
 
-fn pack(r: f32, g: f32, b: f32, a: f32) -> u32 {
-    let k = |v: f32| v.round().clamp(0.0, 255.0) as u32;
-    (k(a) << 24) | (k(r) << 16) | (k(g) << 8) | k(b)
-}
-
-/// Abstand zum Rand eines abgerundeten Rechtecks (< 0 = innen)
-fn abstand_rund(x: f32, y: f32, hb: f32, hh: f32, radius: f32) -> f32 {
-    let radius = radius.min(hb).min(hh).max(0.0);
-    let qx = x.abs() - (hb - radius);
-    let qy = y.abs() - (hh - radius);
-    (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - radius
-}
-
 /// Abstand zu einem Dreieck (< 0 = innen)
-fn abstand_dreieck(p: (f32, f32), a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> f32 {
+pub fn abstand_dreieck(p: (f32, f32), a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> f32 {
     let kante = |p0: (f32, f32), p1: (f32, f32)| {
         let e = (p1.0 - p0.0, p1.1 - p0.1);
         let v = (p.0 - p0.0, p.1 - p0.1);
@@ -1741,10 +1763,10 @@ fn abstand_dreieck(p: (f32, f32), a: (f32, f32), b: (f32, f32), c: (f32, f32)) -
 }
 
 /// Malfläche (BGRA vormultipliziert)
-struct Mal<'a> {
-    pixel: &'a mut [u32],
-    b: i32,
-    h: i32,
+pub struct Mal<'a> {
+    pub pixel: &'a mut [u32],
+    pub b: i32,
+    pub h: i32,
 }
 
 impl Mal<'_> {
@@ -1761,7 +1783,7 @@ impl Mal<'_> {
     }
 
     /// Fläche aus einer Abstandsfunktion malen (weiche Kanten)
-    fn form(&mut self, r: Rechteck, c: [f32; 3], deck: f32, abstand: impl Fn(f32, f32) -> f32) {
+    pub fn form(&mut self, r: Rechteck, c: [f32; 3], deck: f32, abstand: impl Fn(f32, f32) -> f32) {
         if deck <= 0.003 {
             return;
         }
@@ -1779,7 +1801,7 @@ impl Mal<'_> {
         }
     }
 
-    fn rundrect(&mut self, r: Rechteck, radius: f32, c: [f32; 3], deck: f32) {
+    pub fn rundrect(&mut self, r: Rechteck, radius: f32, c: [f32; 3], deck: f32) {
         let (mx, my) = r.mitte();
         self.form(r, c, deck, |x, y| abstand_rund(x - mx, y - my, r.b / 2.0, r.h / 2.0, radius));
     }
@@ -1791,10 +1813,21 @@ impl Mal<'_> {
         }
         let (mx, my) = r.mitte();
         let (ox, oy) = (r.x.round() as i32, r.y.round() as i32);
+        // Kreuz aus zwei Rechtecken, das sicher ganz innen liegt → dort direkt schreiben
+        let (hb, hh) = (r.b / 2.0, r.h / 2.0);
+        let eck = radius.min(hb).min(hh).max(0.0);
+        let voll = deck >= 1.0;
         for by in 0..bild.hoehe {
             for bx in 0..bild.breite {
                 let (x, y) = (ox + bx, oy + by);
-                let d = abstand_rund(x as f32 + 0.5 - mx, y as f32 + 0.5 - my, r.b / 2.0, r.h / 2.0, radius);
+                let (dx, dy) = ((x as f32 + 0.5 - mx).abs(), (y as f32 + 0.5 - my).abs());
+                let innen = (dx <= hb - eck && dy <= hh - 0.51) || (dy <= hh - eck && dx <= hb - 0.51);
+                if voll && innen && x >= 0 && y >= 0 && x < self.b && y < self.h {
+                    let p = bild.pixel[(by * bild.breite + bx) as usize];
+                    self.pixel[(y * self.b + x) as usize] = p | 0xFF00_0000;
+                    continue;
+                }
+                let d = abstand_rund(x as f32 + 0.5 - mx, y as f32 + 0.5 - my, hb, hh, radius);
                 let a = (0.5 - d).clamp(0.0, 1.0) * deck;
                 if a <= 0.0 {
                     continue;
@@ -1809,7 +1842,7 @@ impl Mal<'_> {
     /// Text malen, auf `clip` (x von–bis) beschnitten, um `versatz` nach links geschoben.
     /// `blenden`: an abgeschnittenen Kanten weich ausblenden statt hart abschneiden.
     #[allow(clippy::too_many_arguments)]
-    fn text(
+    pub fn text(
         &mut self,
         m: &TextMaske,
         x: f32,
@@ -1889,16 +1922,35 @@ impl Mal<'_> {
         }
         let hd = dicke / 2.0;
         let r = Rechteck { x: x0 - dicke, y: oben - dicke, b: x1 - x0 + 2.0 * dicke, h: unten - oben + 2.0 * dicke };
-        self.form(r, c, deck, |px, py| {
+        let ax = (r.x.floor() as i32 - 1).max(0);
+        let ay = (r.y.floor() as i32 - 1).max(0);
+        let ex = ((r.x + r.b).ceil() as i32 + 1).min(self.b);
+        let ey = ((r.y + r.h).ceil() as i32 + 1).min(self.h);
+        // Spaltenweise: Höhe und Steigung hängen nur von x ab → einmal je Spalte rechnen
+        for x in ax..ex {
+            let px = x as f32 + 0.5;
             let xc = px.clamp(x0, x1);
             let fy = f(xc);
-            if px == xc {
+            let auf_kurve = px == xc;
+            let teiler = if auf_kurve {
                 let steigung = (f(xc + 0.5) - f(xc - 0.5)).clamp(-50.0, 50.0);
-                (py - fy).abs() / (1.0 + steigung * steigung).sqrt() - hd
+                (1.0 + steigung * steigung).sqrt()
             } else {
-                (px - xc).hypot(py - fy) - hd // runde Kappe
+                1.0
+            };
+            for y in ay..ey {
+                let py = y as f32 + 0.5;
+                let abstand = if auf_kurve {
+                    (py - fy).abs() / teiler - hd
+                } else {
+                    (px - xc).hypot(py - fy) - hd // runde Kappe
+                };
+                let a = (0.5 - abstand).clamp(0.0, 1.0);
+                if a > 0.0 {
+                    self.setze(x, y, c, a * deck);
+                }
             }
-        });
+        }
     }
 
     /// Fläche, deren Farbe/Deckkraft sich von Pixel zu Pixel ändert
@@ -1931,7 +1983,7 @@ impl Mal<'_> {
         self.form(r, c, deck, |x, y| ((x - mx).hypot(y - my) - radius).abs() - dicke / 2.0);
     }
 
-    fn kreis(&mut self, mx: f32, my: f32, radius: f32, c: [f32; 3], deck: f32) {
+    pub fn kreis(&mut self, mx: f32, my: f32, radius: f32, c: [f32; 3], deck: f32) {
         let r = Rechteck { x: mx - radius, y: my - radius, b: 2.0 * radius, h: 2.0 * radius };
         self.rundrect(r, radius, c, deck);
     }
@@ -1987,6 +2039,17 @@ impl Mal<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lautstaerke_reiht_sich_dahinter_ein() {
+        let unten = Rechteck { x: 600.0, y: 1000.0, b: 600.0, h: 64.0 };
+        AUSSEN.with(|a| a.set(Some((1, Kante::Oben, 82.0))));
+        let d = weiter_aussen(1, Kante::Oben, unten);
+        assert_eq!((d.y, d.h), (918.0, 146.0)); // Dock + Player samt Lücke
+        assert_eq!(weiter_aussen(1, Kante::Rechts, unten).y, unten.y); // andere Seite
+        assert_eq!(weiter_aussen(2, Kante::Oben, unten).h, unten.h); // anderes Dock
+        AUSSEN.with(|a| a.set(None));
+    }
+
     use super::*;
 
     /// Malt Beispiel-Karten nach /tmp/player_*.raw (zum Anschauen; Schrift fehlt unter Linux)
@@ -2121,6 +2184,108 @@ mod tests {
                 std::fs::write(format!("{ordner}/{f:03}_{}x{}.raw", a.b.round(), a.h.round()), bytes).unwrap();
             }
         }
+    }
+
+    /// Pixel-Vergleich für Umbauten am Malen: fester Zustand, Rohbilder nach $PERF_DIR
+    #[test]
+    #[ignore]
+    fn perf_bilder() {
+        let ziel = std::env::var("PERF_DIR").unwrap_or_else(|_| "/tmp/perf_vorher".into());
+        std::fs::create_dir_all(&ziel).unwrap();
+        let schreib = |name: String, pixel: &[u32]| {
+            let bytes: Vec<u8> = pixel.iter().flat_map(|v| v.to_le_bytes()).collect();
+            std::fs::write(format!("{ziel}/{name}.raw"), bytes).unwrap();
+        };
+        let mut dauer = std::time::Duration::ZERO;
+        for stil in 0..7u8 {
+            for (n, (kante, s, rect, variante)) in [
+                (Kante::Unten, 1.5, Rechteck { x: 500.0, y: 1000.0, b: 500.0, h: 102.0 }, 0),
+                (Kante::Links, 1.25, Rechteck { x: 0.0, y: 300.0, b: 83.0, h: 500.0 }, 0),
+                (Kante::Unten, 1.0, Rechteck { x: 500.0, y: 1000.0, b: 500.0, h: 83.3 }, 1),
+                (Kante::Links, 2.0, Rechteck { x: 0.0, y: 300.0, b: 160.0, h: 500.0 }, 2),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut p = Player::neu(null_mut());
+                let e =
+                    Einstellungen { hintergrund: [25, 25, 30, 190], rand: [140, 90, 255, 200], ..Default::default() };
+                let bereich = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+                p.lage = Some(Lage { dock: 1, fenster: null_mut(), rect, kante, s, deck: 1.0, oben: true, bereich, e });
+                let bild: Vec<u32> =
+                    (0..120u32 * 120).map(|i| 0xFF00_0000 | (i % 120) << 17 | (i / 120) << 9 | (i % 251)).collect();
+                let cover = Arc::new(Icon { breite: 120, hoehe: 120, pixel: bild });
+                if variante != 1 {
+                    let (f, a) = farben_aus(&cover);
+                    p.flaeche = f;
+                    p.akzent = a;
+                    p.cover = Some((cover.clone(), Icon { breite: 0, hoehe: 0, pixel: Vec::new() }));
+                    p.mit_cover = Feder::neu(1.0);
+                }
+                if variante == 2 {
+                    p.cover_alt = Some(crate::icons::verkleinern(&cover, 90));
+                    p.wechsel = Feder::neu(0.4);
+                    p.mit_cover = Feder::neu(0.6);
+                }
+                p.pp = Feder::neu(0.7);
+                p.knopf[1] = Feder::neu(1.0);
+                p.knopf[0] = Feder::neu(0.5);
+                p.leiste_hover = Feder::neu(0.5);
+                p.welle = Feder::neu(1.0);
+                p.belebt = Feder::neu(1.0);
+                p.blitz = Feder::neu(0.5);
+                p.phase = 1.0;
+                p.zeit = 0.7;
+                p.lief = true;
+                p.spiel_wechsel = Instant::now() - std::time::Duration::from_secs(100);
+                p.stand = Some(Stand {
+                    titel: "Titel".into(),
+                    kuenstler: "K".into(),
+                    position: 130.0,
+                    dauer: 200.0,
+                    kann_weiter: true,
+                    kann_zurueck: true,
+                    kann_springen: true,
+                    ..Default::default()
+                });
+                p.cfg = Some(config::Player { dock: 1, seite: Kante::Rechts, immer: true, fortschritt: stil });
+                p.malen();
+                schreib(format!("player_{stil}_{n}_a"), &p.puffer);
+                let start = Instant::now();
+                for _ in 0..50 {
+                    p.malen();
+                }
+                dauer += start.elapsed();
+                schreib(format!("player_{stil}_{n}_b"), &p.puffer);
+            }
+        }
+        println!("player: {dauer:?}");
+        // Dock-Hintergrund, über buntem Untergrund
+        let mut dauer = std::time::Duration::ZERO;
+        for (n, (r, radius, rand, a)) in [
+            (Rechteck { x: 10.3, y: 7.6, b: 700.0, h: 80.0 }, 20.0, 1.5, 190),
+            (Rechteck { x: 2.0, y: 2.0, b: 90.0, h: 600.0 }, 45.0, 0.0, 255),
+            (Rechteck { x: -5.5, y: 3.25, b: 300.0, h: 100.0 }, 4.0, 9.0, 255),
+            (Rechteck { x: 20.5, y: 20.5, b: 41.0, h: 41.0 }, 100.0, 2.0, 90),
+            (Rechteck { x: 20.0, y: 20.0, b: 6.0, h: 5.0 }, 2.0, 4.0, 200),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let grund: Vec<u32> = (0..800u32 * 640).map(|i| (i % 97) << 24 | (i % 89) << 16 | (i % 83)).collect();
+            let mut pixel = grund.clone();
+            let mut l = crate::render::Leinwand { pixel: &mut pixel, breite: 800, hoehe: 640 };
+            let f = crate::render::Farbe { r: 25, g: 40, b: 60, a };
+            let rf = crate::render::Farbe { r: 200, g: 100, b: 255, a: 120 };
+            let start = Instant::now();
+            for _ in 0..20 {
+                l.pixel.copy_from_slice(&grund);
+                l.abgerundet(r, radius, rand, f, rf);
+            }
+            dauer += start.elapsed();
+            schreib(format!("dock_{n}"), l.pixel);
+        }
+        println!("dock: {dauer:?}");
     }
 
     #[test]

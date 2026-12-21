@@ -638,6 +638,7 @@ impl Vorschau {
                 q(e.rand_breite),
                 q(m),
                 q(ppp),
+                e.fenster_zahl,
             )
                 .hash(&mut h);
             (q(flaeche_d.x), q(flaeche_d.y), self.klein_fuer).hash(&mut h);
@@ -729,15 +730,7 @@ impl Vorschau {
         leiser.multiply_opacity(1.0 - 0.8 * leise);
         infoecke(&leiser, rahmen, belegt, config, index, m, dock.aktiv);
 
-        // Runde Ecken: die Ecken außerhalb mit der Fensterfarbe übermalen, dann ein feiner Rand
-        let r = t::R_GROSS as f32;
-        p.rect_stroke(
-            rahmen.expand(6.0),
-            CornerRadius::same((r + 6.0) as u8),
-            Stroke::new(12.0, t::FENSTER),
-            StrokeKind::Middle,
-        );
-        p.rect_stroke(rahmen, CornerRadius::same(t::R_GROSS), Stroke::new(1.0, t::LINIE), StrokeKind::Inside);
+        p.rect_stroke(rahmen, CornerRadius::same(t::R_GROSS), Stroke::new(1.0, t::linie()), StrokeKind::Inside);
 
         if bewegt {
             ctx.request_repaint();
@@ -884,20 +877,15 @@ fn zu_dock(kante: Kante, bereich: Rect, p: Pos2) -> (f32, f32) {
 /// Hintergrund wie ein Desktop: ein ruhiges Schiefergrau, oben heller (nur ein Farbton,
 /// damit die Farben des Docks selbst das Bunteste in der Vorschau sind)
 fn tapete(p: &egui::Painter, r: Rect) {
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(r.left_top(), Color32::from_rgb(58, 66, 86));
-    mesh.colored_vertex(r.right_top(), Color32::from_rgb(48, 55, 74));
-    mesh.colored_vertex(r.right_bottom(), Color32::from_rgb(30, 34, 46));
-    mesh.colored_vertex(r.left_bottom(), Color32::from_rgb(38, 43, 58));
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    p.add(mesh);
+    let ecken = [[58, 66, 86], [48, 55, 74], [38, 43, 58], [30, 34, 46]].map(|[r, g, b]| Color32::from_rgb(r, g, b));
+    t::ecken_verlauf(p, r, t::R_GROSS, ecken, 1.0);
 }
 
 /// Angedeutete Taskleiste unten
 fn taskleiste(p: &egui::Painter, rahmen: Rect) {
     let leiste = Rect::from_min_max(Pos2::new(rahmen.left(), rahmen.bottom() - TASKLEISTE), rahmen.max);
-    p.rect_filled(leiste, 0.0, Color32::from_rgba_unmultiplied(10, 10, 16, 215));
+    let rund = CornerRadius { sw: t::R_GROSS, se: t::R_GROSS, ..Default::default() };
+    p.rect_filled(leiste, rund, Color32::from_rgba_unmultiplied(10, 10, 16, 215));
     for i in -2..=2 {
         let m = Pos2::new(leiste.center().x + i as f32 * 9.0, leiste.center().y);
         p.rect_filled(
@@ -1070,7 +1058,7 @@ fn infoecke(p: &egui::Painter, rahmen: Rect, dock_flaeche: Rect, config: &Config
             ),
             Vec2::new((r.b * fx).max(3.0), (r.h * fy).max(3.0)),
         );
-        let farbe = if i == index { t::AKZENT } else { Color32::from_white_alpha(120) };
+        let farbe = if i == index { t::akzent() } else { Color32::from_white_alpha(120) };
         p.rect_filled(mini.intersect(karte.shrink(1.0)), CornerRadius::same(1), farbe);
     }
 

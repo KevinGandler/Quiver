@@ -41,7 +41,10 @@
 - [ ] Strg+Alt+1…9 startet App 1–9 im Hauptdock
 - [ ] Verzögerung für "Automatisch ausblenden" einstellbar
 - [ ] Fenstertitel im Namensschild (z. B. "Firefox – YouTube")
-- [ ] Apps in der Liste per Ziehen sortieren (statt ↑ ↓)
+- [x] Apps in der Liste per Ziehen sortieren (zusätzlich zu ↑ ↓)
+- [x] Docks in der Liste links per Ziehen sortieren
+- [x] Designs fürs Einstellungsfenster: 20 Vorlagen mit Farbverlauf + eigenes Design mit Farbwähler
+- [x] Lautstärke-Regler als kleine Karte am Dock; Player + Lautstärke auf eigener Seite "Widgets"
 
 ## Für Version 1.0.0
 - [ ] **Hinweis beim ersten Start:** Kurze Info, dass man in den Einstellungen mehrere Docks

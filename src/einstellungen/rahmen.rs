@@ -55,6 +55,8 @@ enum Ziel {
     Dock(usize),
     Neu,
     Allgemein,
+    Musik,
+    Design,
     Animationen,
     Info,
 }
@@ -64,10 +66,10 @@ impl EinstellungsApp {
     pub(super) fn hintergrund(&self, ui: &egui::Ui, a: &Aufteilung) {
         let r = if self.maximiert { 0 } else { t::R_FENSTER };
         let p = ui.painter();
-        p.rect_filled(a.fenster, CornerRadius::same(r), t::FENSTER);
-        p.rect_filled(a.leiste, CornerRadius { nw: r, sw: r, ne: 0, se: 0 }, t::LEISTE);
-        p.line_segment([a.leiste.right_top(), a.leiste.right_bottom()], Stroke::new(1.0, t::LINIE_FEIN));
-        p.rect_stroke(a.fenster, CornerRadius::same(r), Stroke::new(1.0, t::LINIE), StrokeKind::Inside);
+        t::hintergrund(p, a.fenster, r, &t::aktuell());
+        p.rect_filled(a.leiste, CornerRadius { nw: r, sw: r, ne: 0, se: 0 }, t::leiste_fuellung());
+        p.line_segment([a.leiste.right_top(), a.leiste.right_bottom()], Stroke::new(1.0, t::linie_fein()));
+        p.rect_stroke(a.fenster, CornerRadius::same(r), Stroke::new(1.0, t::linie()), StrokeKind::Inside);
     }
 
     // ── Titelleiste ─────────────────────────────────────────
@@ -98,14 +100,14 @@ impl EinstellungsApp {
         for (nummer, rect) in [minimieren, maximieren, schliessen].into_iter().enumerate() {
             let a = ui.interact(rect, egui::Id::unique(("fensterknopf", nummer)), Sense::click());
             let h = b::hover_anim(ui.ctx(), a.id, a.hovered());
-            let grund = if nummer == 2 { t::ROT } else { t::STEUER };
+            let grund = if nummer == 2 { t::rot() } else { t::steuer() };
             ui.painter().rect_filled(rect, CornerRadius::same(t::R_MITTEL), t::deckkraft(grund, h));
-            let farbe = t::mische(t::TEXT_2, Color32::WHITE, h);
+            let farbe = t::mische(t::text_2(), if nummer == 2 { Color32::WHITE } else { t::text() }, h);
             let p = ui.painter();
             match nummer {
                 0 => symbole::minimieren(p, rect.center(), farbe),
                 1 if self.maximiert => {
-                    symbole::wiederherstellen(p, rect.center(), farbe, t::mische(t::FENSTER, t::STEUER, h))
+                    symbole::wiederherstellen(p, rect.center(), farbe, t::mische(t::fenster(), t::steuer(), h))
                 }
                 1 => symbole::maximieren(p, rect.center(), farbe),
                 _ => symbole::schliessen(p, rect.center(), farbe),
@@ -140,28 +142,28 @@ impl EinstellungsApp {
         let (text, farbe, tipp) = match &installation {
             Some(Installation::Laeuft(p)) if *p > 0.0 => (
                 trf("Wird installiert … {prozent} %", &[("prozent", &format!("{:.0}", p * 100.0))]),
-                t::AKZENT,
+                t::akzent(),
                 tr("Bitte kurz warten — Quiver startet gleich neu").to_string(),
             ),
             Some(Installation::Laeuft(_)) => (
                 tr("Wird installiert …").to_string(),
-                t::AKZENT,
+                t::akzent(),
                 tr("Bitte kurz warten — Quiver startet gleich neu").to_string(),
             ),
             Some(Installation::Fehler(f)) => (
                 tr("Update fehlgeschlagen").to_string(),
-                t::ROT,
+                t::rot(),
                 trf("{fehler} — Klick öffnet die Download-Seite", &[("fehler", f)]),
             ),
             None => (
                 trf("Update {version} installieren", &[("version", &v.version)]),
-                t::AKZENT,
+                t::akzent(),
                 trf("Version {version} — lädt sie und startet Quiver neu", &[("version", &v.version)]),
             ),
         };
         let schrift = t::normal(13.0);
         let text_b =
-            if kompakt { 0.0 } else { ui.painter().layout_no_wrap(text.clone(), schrift.clone(), t::TEXT).size().x };
+            if kompakt { 0.0 } else { ui.painter().layout_no_wrap(text.clone(), schrift.clone(), t::text()).size().x };
         let breite = if kompakt { 30.0 } else { text_b + 40.0 };
         let rect = Rect::from_min_size(Pos2::new(rechts - breite + (1.0 - da) * 10.0, oben), Vec2::new(breite, 30.0));
         let a = ui.interact(rect, egui::Id::unique("update_schild_klick"), Sense::click());
@@ -178,7 +180,7 @@ impl EinstellungsApp {
             let balken = Rect::from_min_size(rect.min, Vec2::new(rect.width() * fortschritt, rect.height()));
             p.rect_filled(balken, CornerRadius::same(15), t::deckkraft(farbe, 0.3 * da));
         }
-        let schrift_farbe = t::deckkraft(t::mische(farbe, Color32::WHITE, 0.55), da);
+        let schrift_farbe = t::deckkraft(t::mische(farbe, t::text(), 0.55), da);
         symbole::herunterladen(p, Pos2::new(rect.left() + 15.0, rect.center().y), schrift_farbe);
         if !kompakt {
             p.text(
@@ -202,7 +204,6 @@ impl EinstellungsApp {
 
     // ── Navigation ──────────────────────────────────────────
 
-    /// Linke Leiste: Logo, alle Docks, "Neues Dock", Allgemein, Updates & Info
     /// Suchfeld oben in der Navigation (Strg+F). Gibt die y-Position unter dem Feld zurück.
     fn suchfeld(&mut self, ui: &mut egui::Ui, x: f32, y: f32, breite: f32) -> f32 {
         let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(breite, 32.0));
@@ -210,14 +211,14 @@ impl EinstellungsApp {
         let strg_f = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F));
         let mut feld = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         let fokus = feld.memory(|m| m.has_focus(id));
-        feld.painter().rect_filled(rect, CornerRadius::same(t::R_MITTEL), t::FELD);
+        feld.painter().rect_filled(rect, CornerRadius::same(t::R_MITTEL), t::feld());
         feld.painter().rect_stroke(
             rect,
             CornerRadius::same(t::R_MITTEL),
-            Stroke::new(1.0, if fokus { t::AKZENT } else { t::LINIE }),
+            Stroke::new(1.0, if fokus { t::akzent() } else { t::linie() }),
             StrokeKind::Inside,
         );
-        super::symbole::lupe(feld.painter(), Pos2::new(rect.left() + 16.0, rect.center().y), t::TEXT_3);
+        super::symbole::lupe(feld.painter(), Pos2::new(rect.left() + 16.0, rect.center().y), t::text_3());
         let innen =
             Rect::from_min_max(Pos2::new(rect.left() + 30.0, rect.top()), Pos2::new(rect.right() - 8.0, rect.bottom()));
         let a = feld.put(
@@ -225,7 +226,7 @@ impl EinstellungsApp {
             egui::TextEdit::singleline(&mut self.suche)
                 .id(id)
                 .frame(egui::Frame::NONE)
-                .hint_text(egui::RichText::new(tr("Suchen")).color(t::TEXT_3))
+                .hint_text(egui::RichText::new(tr("Suchen")).color(t::text_3()))
                 .align(egui::Align2::LEFT_CENTER)
                 .desired_width(innen.width()),
         );
@@ -235,6 +236,7 @@ impl EinstellungsApp {
         rect.bottom()
     }
 
+    /// Linke Leiste: Logo, alle Docks, "Neues Dock", Allgemein, Updates & Info
     pub(super) fn navigation(&mut self, ui: &mut egui::Ui, a: &Aufteilung) {
         let ctx = ui.ctx().clone();
         let leiste = a.leiste;
@@ -252,7 +254,7 @@ impl EinstellungsApp {
                 egui::Align2::LEFT_CENTER,
                 "Quiver",
                 t::fett(15.0),
-                t::TEXT,
+                t::text(),
             );
         }
 
@@ -273,7 +275,7 @@ impl EinstellungsApp {
                     egui::Align2::LEFT_CENTER,
                     text,
                     t::fett(t::S_KLEIN),
-                    t::TEXT_3,
+                    t::text_3(),
                 );
                 *y += 24.0;
             }
@@ -293,11 +295,13 @@ impl EinstellungsApp {
         if schmal {
             p.line_segment(
                 [Pos2::new(x0 + 8.0, y - A2), Pos2::new(x0 + breite - 8.0, y - A2)],
-                Stroke::new(1.0, t::LINIE_FEIN),
+                Stroke::new(1.0, t::linie_fein()),
             );
         }
         ueberschrift(&mut y, tr("Programm"));
         eintrag(&mut liste, &mut y, Ziel::Allgemein);
+        eintrag(&mut liste, &mut y, Ziel::Musik);
+        eintrag(&mut liste, &mut y, Ziel::Design);
         eintrag(&mut liste, &mut y, Ziel::Animationen);
         eintrag(&mut liste, &mut y, Ziel::Info);
 
@@ -305,6 +309,8 @@ impl EinstellungsApp {
         let gewaehlt = match self.seite {
             Seite::Dock => Ziel::Dock(self.index()),
             Seite::Allgemein => Ziel::Allgemein,
+            Seite::Musik => Ziel::Musik,
+            Seite::Design => Ziel::Design,
             Seite::Animationen => Ziel::Animationen,
             Seite::Info => Ziel::Info,
         };
@@ -312,21 +318,26 @@ impl EinstellungsApp {
         if let Some((_, ziel)) = liste.iter().find(|(z, _)| *z == gewaehlt).filter(|_| self.suche.trim().is_empty()) {
             let y = self.markierung.zu(&ctx, ziel.top(), 18.0);
             let pille = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(breite, t::NAV_HOEHE));
-            p.rect_filled(pille, CornerRadius::same(t::R_MITTEL), t::FLAECHE_AKTIV);
+            p.rect_filled(pille, CornerRadius::same(t::R_MITTEL), t::flaeche_aktiv());
         }
 
         // Einträge malen + Klicks
         let update_da = matches!(self.update_stand(), Some(update::Stand::Neu(_)));
         let mut geklickt = None;
         let mut weg = None;
+        let mut dock_zeilen: Vec<egui::Response> = Vec::new();
         let darf_loeschen = self.config.docks.len() > 1;
         for (ziel, rect) in &liste {
             let id = egui::Id::unique(("nav", nav_schluessel(*ziel)));
-            let antwort = ui.interact(*rect, id, Sense::click());
+            let ist_dock = matches!(ziel, Ziel::Dock(_));
+            let antwort = ui.interact(*rect, id, if ist_dock { Sense::click_and_drag() } else { Sense::click() });
+            if ist_dock {
+                dock_zeilen.push(antwort.clone());
+            }
             let ist_gewaehlt = *ziel == gewaehlt;
-            let h = b::hover_anim(&ctx, id, antwort.hovered() && !ist_gewaehlt);
-            p.rect_filled(*rect, CornerRadius::same(t::R_MITTEL), t::deckkraft(t::FLAECHE_HOVER, h));
-            let farbe = if ist_gewaehlt { t::TEXT } else { t::mische(t::TEXT_2, t::TEXT, h) };
+            let h = b::hover_anim(&ctx, id, (antwort.hovered() || antwort.dragged()) && !ist_gewaehlt);
+            p.rect_filled(*rect, CornerRadius::same(t::R_MITTEL), t::deckkraft(t::flaeche_hover(), h));
+            let farbe = if ist_gewaehlt { t::text() } else { t::mische(t::text_2(), t::text(), h) };
             let symbol_mitte = if schmal { rect.center() } else { Pos2::new(rect.left() + 20.0, rect.center().y) };
             let text_x = rect.left() + 40.0;
             let mut text_ende = rect.right() - A2;
@@ -356,9 +367,12 @@ impl EinstellungsApp {
                             p.rect_filled(
                                 m_rect,
                                 CornerRadius::same(t::R_KLEIN),
-                                t::deckkraft(t::mische(t::STEUER_HOVER, t::ROT, rot), zeigen * (0.6 * mh + 0.3 * rot)),
+                                t::deckkraft(
+                                    t::mische(t::steuer_hover(), t::rot(), rot),
+                                    zeigen * (0.6 * mh + 0.3 * rot),
+                                ),
                             );
-                            let mf = t::mische(t::mische(t::TEXT_3, t::TEXT, mh), t::ROT, rot);
+                            let mf = t::mische(t::mische(t::text_3(), t::text(), mh), t::rot(), rot);
                             symbole::muell(&p, m_rect.center(), t::deckkraft(mf, zeigen));
                             text_ende = m_rect.left() - A1;
                             let m_tipp = if scharf { tr("Nochmal klicken zum Löschen") } else { tr("Dock löschen") };
@@ -377,20 +391,28 @@ impl EinstellungsApp {
                             egui::Align2::RIGHT_CENTER,
                             tr("Aus"),
                             t::normal(t::S_KLEIN),
-                            t::TEXT_3,
+                            t::text_3(),
                         );
                         text_ende -= 30.0;
                     }
-                    let tipp = if d.aktiv { name.clone() } else { format!("{name} (ausgeschaltet)") };
+                    let tipp = if d.aktiv { name.clone() } else { format!("{name} ({})", tr("ausgeschaltet")) };
                     (name, tipp)
                 }
                 Ziel::Neu => {
-                    symbole::plus(&p, symbol_mitte, t::mische(t::TEXT_2, t::AKZENT, h));
+                    symbole::plus(&p, symbol_mitte, t::mische(t::text_2(), t::akzent(), h));
                     (tr("Neues Dock").into(), tr("Neues Dock").into())
                 }
                 Ziel::Allgemein => {
                     symbole::zahnrad(&p, symbol_mitte, farbe);
                     (tr("Allgemein").into(), tr("Allgemein").into())
+                }
+                Ziel::Musik => {
+                    symbole::widgets(&p, symbol_mitte, farbe);
+                    (tr("Widgets").into(), tr("Widgets").into())
+                }
+                Ziel::Design => {
+                    symbole::design(&p, symbol_mitte, farbe);
+                    (tr("Design").into(), tr("Design").into())
                 }
                 Ziel::Animationen => {
                     symbole::animation(&p, symbol_mitte, farbe);
@@ -404,7 +426,7 @@ impl EinstellungsApp {
                         } else {
                             Pos2::new(rect.right() - A3 - 3.0, rect.center().y)
                         };
-                        p.circle_filled(punkt, 4.0, t::AKZENT);
+                        p.circle_filled(punkt, 4.0, t::akzent());
                     }
                     (
                         tr("Updates & Info").into(),
@@ -420,7 +442,7 @@ impl EinstellungsApp {
                 let clip = Rect::from_min_max(rect.min, Pos2::new(text_ende.max(text_x), rect.max.y));
                 let farbe_text = match *ziel {
                     Ziel::Dock(i) if !self.config.docks[i].aktiv => t::deckkraft(farbe, 0.55),
-                    Ziel::Neu => t::mische(t::TEXT_2, t::TEXT, h),
+                    Ziel::Neu => t::mische(t::text_2(), t::text(), h),
                     _ => farbe,
                 };
                 p.with_clip_rect(clip).text(
@@ -437,6 +459,12 @@ impl EinstellungsApp {
             }
         }
 
+        // Docks per Ziehen umsortieren — ausgewählt bleibt dasselbe Dock
+        if let Some((von, luecke)) = b::umsortieren(ui, &dock_zeilen) {
+            let id = self.dock().id;
+            b::verschieben(&mut self.config.docks, von, luecke);
+            self.auswahl = self.config.docks.iter().position(|d| d.id == id).unwrap_or(0);
+        }
         if let Some(i) = weg {
             self.dock_loeschen(i);
         }
@@ -444,6 +472,8 @@ impl EinstellungsApp {
             Some(Ziel::Dock(i)) if weg.is_none() => self.gehe_zu(Seite::Dock, i),
             Some(Ziel::Neu) => self.neues_dock(),
             Some(Ziel::Allgemein) => self.gehe_zu(Seite::Allgemein, self.auswahl),
+            Some(Ziel::Musik) => self.gehe_zu(Seite::Musik, self.auswahl),
+            Some(Ziel::Design) => self.gehe_zu(Seite::Design, self.auswahl),
             Some(Ziel::Animationen) => self.gehe_zu(Seite::Animationen, self.auswahl),
             Some(Ziel::Info) => self.gehe_zu(Seite::Info, self.auswahl),
             _ => {}
@@ -456,7 +486,7 @@ impl EinstellungsApp {
                 egui::Align2::LEFT_CENTER,
                 trf("Version {version}", &[("version", &env!("CARGO_PKG_VERSION"))]),
                 t::normal(t::S_KLEIN),
-                t::TEXT_3,
+                t::text_3(),
             );
         }
     }
@@ -509,19 +539,24 @@ fn meldung(ui: &egui::Ui, ecke: Pos2, alter: f64, sichtbar: f64, text: &str, war
         return false; // fertig ausgeblendet
     }
     let deck = deck.max(0.0);
-    ui.ctx().request_repaint(); // weiter malen, bis die Meldung weg ist
+    // Voll sichtbar steht sie still → erst zum Ausblenden wieder malen
+    if (0.15..sichtbar).contains(&alter) {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(sichtbar - alter));
+    } else {
+        ui.ctx().request_repaint();
+    }
     let e = egui::emath::easing::cubic_out(deck.clamp(0.0, 1.0));
     let schrift = t::normal(t::S_HINWEIS + 0.5);
-    let text_b = ui.painter().layout_no_wrap(text.to_string(), schrift.clone(), t::TEXT).size().x;
+    let text_b = ui.painter().layout_no_wrap(text.to_string(), schrift.clone(), t::text()).size().x;
     let groesse = Vec2::new(text_b + 44.0, 30.0);
     let rect = Rect::from_min_size(ecke - groesse + Vec2::new((1.0 - e) * 8.0, 0.0), groesse);
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(15), t::deckkraft(t::FLAECHE, e));
-    let farbe = if warnung { t::ROT } else { t::GRUEN };
+    p.rect_filled(rect, CornerRadius::same(15), t::deckkraft(t::flaeche(), e));
+    let farbe = if warnung { t::rot() } else { t::gruen() };
     p.rect_stroke(
         rect,
         CornerRadius::same(15),
-        Stroke::new(1.0, t::deckkraft(t::mische(t::LINIE, farbe, 0.35), e)),
+        Stroke::new(1.0, t::deckkraft(t::mische(t::linie(), farbe, 0.35), e)),
         StrokeKind::Inside,
     );
     let symbol = Pos2::new(rect.left() + 19.0, rect.center().y);
@@ -535,7 +570,7 @@ fn meldung(ui: &egui::Ui, ecke: Pos2, alter: f64, sichtbar: f64, text: &str, war
         egui::Align2::LEFT_CENTER,
         text,
         schrift,
-        t::deckkraft(t::TEXT, e),
+        t::deckkraft(t::text(), e),
     );
     true
 }
@@ -548,6 +583,8 @@ fn nav_schluessel(z: Ziel) -> (u8, usize) {
         Ziel::Allgemein => (2, 0),
         Ziel::Info => (3, 0),
         Ziel::Animationen => (4, 0),
+        Ziel::Design => (5, 0),
+        Ziel::Musik => (6, 0),
     }
 }
 

@@ -2,30 +2,379 @@
 // Farben, Abstände, Rundungen, Schriftgrößen und Fenster-Maße.
 //
 // Alle anderen Dateien nehmen ihre Werte von hier — keine "Zauberzahlen" verstreut im Code.
-// Willst du z. B. eine andere Akzentfarbe, reicht es, sie hier zu ändern.
+// Ein neues Design? Einfach eine Zeile in VORLAGEN dazu.
 
-use eframe::egui::{self, Color32, CornerRadius, Stroke, Vec2};
+use crate::config::{Design, Farbsatz};
+use eframe::egui::{self, epaint::RectShape, Color32, CornerRadius, Pos2, Rect, Stroke, Vec2};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-// ── Farben (dunkel) ─────────────────────────────────────────
-pub const FENSTER: Color32 = Color32::from_rgb(14, 15, 19); // Fensterhintergrund
-pub const LEISTE: Color32 = Color32::from_rgb(18, 19, 24); // Navigation links
-pub const FLAECHE: Color32 = Color32::from_rgb(23, 24, 30); // Gruppen (Kästen mit Einstellungen)
-pub const FLAECHE_HOVER: Color32 = Color32::from_rgb(31, 32, 40); // Navigationseintrag unter der Maus
-pub const FLAECHE_AKTIV: Color32 = Color32::from_rgb(36, 38, 48); // gewählter Navigationseintrag
-pub const FELD: Color32 = Color32::from_rgb(12, 13, 16); // Eingabefelder, Segment-Hintergrund
-pub const LINIE: Color32 = Color32::from_rgb(37, 39, 48); // Rahmen um Gruppen
-pub const LINIE_FEIN: Color32 = Color32::from_rgb(31, 33, 41); // Trennlinien zwischen Zeilen
-pub const STEUER: Color32 = Color32::from_rgb(44, 46, 57); // Schalter aus, Regler-Schiene, Knöpfe
-pub const STEUER_HOVER: Color32 = Color32::from_rgb(56, 59, 72);
-pub const TEXT: Color32 = Color32::from_rgb(236, 237, 241); // Haupttext
-pub const TEXT_2: Color32 = Color32::from_rgb(150, 154, 168); // Erklärungen
-pub const TEXT_3: Color32 = Color32::from_rgb(100, 104, 118); // ganz leise (Überschriften, Version)
-pub const AKZENT: Color32 = Color32::from_rgb(94, 129, 255);
-pub const GRUEN: Color32 = Color32::from_rgb(70, 196, 132);
-pub const GELB: Color32 = Color32::from_rgb(240, 182, 84);
-pub const ROT: Color32 = Color32::from_rgb(236, 92, 92);
+// ── Farben ──────────────────────────────────────────────────
+//
+// Die Farben hängen vom gewählten Design ab (Seite "Design"), darum sind es Funktionen:
+// t::text(), t::akzent() … liefern immer die gerade gültige Farbe.
+
+macro_rules! farben {
+    ($($(#[$doku:meta])* $name:ident),* $(,)?) => {
+        /// Alle Farben eines Designs
+        #[derive(Clone, Copy, PartialEq, Hash, Debug)]
+        pub struct Farben { $($(#[$doku])* pub $name: Color32),* }
+
+        impl Farben {
+            /// Zwischen zwei Designs überblenden (0 = a, 1 = b)
+            fn mischen(a: &Farben, b: &Farben, t: f32) -> Farben {
+                Farben { $($name: mische(a.$name, b.$name, t)),* }
+            }
+        }
+        $($(#[$doku])* #[allow(dead_code)] pub fn $name() -> Color32 { AKTIV.get().$name })*
+    };
+}
+
+farben! {
+    /// Fensterhintergrund
+    fenster,
+    /// Navigation links
+    leiste,
+    /// Gruppen (Kästen mit Einstellungen)
+    flaeche,
+    /// Navigationseintrag unter der Maus
+    flaeche_hover,
+    /// gewählter Navigationseintrag
+    flaeche_aktiv,
+    /// Eingabefelder, Segment-Hintergrund
+    feld,
+    /// Rahmen um Gruppen
+    linie,
+    /// Trennlinien zwischen Zeilen
+    linie_fein,
+    /// Schalter aus, Regler-Schiene, Knöpfe
+    steuer,
+    steuer_hover,
+    /// Haupttext
+    text,
+    /// Erklärungen
+    text_2,
+    /// ganz leise (Überschriften, Version)
+    text_3,
+    /// Akzent für Schrift und Linien (immer gut lesbar). Flächen malt `verlauf`.
+    akzent,
+    verlauf_a,
+    verlauf_b,
+    /// Schrift auf dem Akzent-Verlauf
+    auf_akzent,
+    gruen,
+    gelb,
+    rot,
+    /// Leuchten im Fensterhintergrund oben links / unten rechts (durchsichtig = aus)
+    glanz_a,
+    glanz_b,
+}
+
+const fn rgb(f: [u8; 3]) -> Color32 {
+    Color32::from_rgb(f[0], f[1], f[2])
+}
+
+/// Das Standard-Design "Quiver" — von Hand abgestimmt, ohne Verlauf und Leuchten
+const QUIVER: Farben = Farben {
+    fenster: Color32::from_rgb(14, 15, 19),
+    leiste: Color32::from_rgb(18, 19, 24),
+    flaeche: Color32::from_rgb(23, 24, 30),
+    flaeche_hover: Color32::from_rgb(31, 32, 40),
+    flaeche_aktiv: Color32::from_rgb(36, 38, 48),
+    feld: Color32::from_rgb(12, 13, 16),
+    linie: Color32::from_rgb(37, 39, 48),
+    linie_fein: Color32::from_rgb(31, 33, 41),
+    steuer: Color32::from_rgb(44, 46, 57),
+    steuer_hover: Color32::from_rgb(56, 59, 72),
+    text: Color32::from_rgb(236, 237, 241),
+    text_2: Color32::from_rgb(150, 154, 168),
+    text_3: Color32::from_rgb(100, 104, 118),
+    akzent: Color32::from_rgb(94, 129, 255),
+    verlauf_a: Color32::from_rgb(94, 129, 255),
+    verlauf_b: Color32::from_rgb(94, 129, 255),
+    auf_akzent: Color32::WHITE,
+    gruen: Color32::from_rgb(70, 196, 132),
+    gelb: Color32::from_rgb(240, 182, 84),
+    rot: Color32::from_rgb(236, 92, 92),
+    glanz_a: Color32::TRANSPARENT,
+    glanz_b: Color32::TRANSPARENT,
+};
+
+thread_local! {
+    static AKTIV: Cell<Farben> = const { Cell::new(QUIVER) };
+    /// Laufender Design-Wechsel: von, nach, Beginn
+    static WECHSEL: Cell<(Farben, Farben, f64)> = const { Cell::new((QUIVER, QUIVER, 0.0)) };
+    static TEXTUREN: RefCell<HashMap<egui::Id, egui::TextureHandle>> = RefCell::new(HashMap::new());
+}
+
+// ── Designs ─────────────────────────────────────────────────
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Gruppe {
+    Dunkel,
+    Schwarz,
+    Hell,
+}
+
+/// Eine Vorlage. Die Namen sind Eigennamen und werden nicht übersetzt.
+pub struct Vorlage {
+    pub name: &'static str,
+    pub gruppe: Gruppe,
+    pub farben: Farbsatz,
+}
+
+const fn v(name: &'static str, gruppe: Gruppe, grund: [u32; 3], akzent: u32, akzent_2: u32) -> Vorlage {
+    const fn f(hex: u32) -> [u8; 3] {
+        [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8]
+    }
+    let farben = Farbsatz {
+        hintergrund: f(grund[0]),
+        flaeche: f(grund[1]),
+        text: f(grund[2]),
+        akzent: f(akzent),
+        akzent_2: f(akzent_2),
+    };
+    Vorlage { name, gruppe, farben }
+}
+
+/// Alle Vorlagen: [Hintergrund, Flächen, Text], Verlauf von → bis. Die erste ist der Standard.
+pub const VORLAGEN: &[Vorlage] = &[
+    v("Quiver", Gruppe::Dunkel, [0x0E0F13, 0x17181E, 0xECEDF1], 0x5E81FF, 0x5E81FF),
+    v("Aurora", Gruppe::Dunkel, [0x0A1017, 0x111A24, 0xE6EEF5], 0x2DD4BF, 0x8B5CF6),
+    v("Sunset", Gruppe::Dunkel, [0x140E12, 0x1F161B, 0xF5EAEC], 0xFB923C, 0xEC4899),
+    v("Synthwave", Gruppe::Dunkel, [0x0F0B1A, 0x181228, 0xEDE9F7], 0xF472B6, 0x22D3EE),
+    v("Ocean", Gruppe::Dunkel, [0x0A111C, 0x111B2A, 0xE4ECF6], 0x22D3EE, 0x3B82F6),
+    v("Violet", Gruppe::Dunkel, [0x110F1A, 0x1A1726, 0xECE8F5], 0x818CF8, 0xC084FC),
+    v("Sakura", Gruppe::Dunkel, [0x160F14, 0x21171E, 0xF4E8EF], 0xF9A8D4, 0xA78BFA),
+    v("Ruby", Gruppe::Dunkel, [0x160E10, 0x211618, 0xF4E9EA], 0xF43F5E, 0xFB923C),
+    v("Gold", Gruppe::Dunkel, [0x14120C, 0x1E1B13, 0xF2EEE2], 0xFDE047, 0xF59E0B),
+    v("Emerald", Gruppe::Dunkel, [0x0B1411, 0x13201B, 0xE4F0EA], 0xA3E635, 0x10B981),
+    v("Ice", Gruppe::Dunkel, [0x0F1419, 0x182028, 0xE8F1F7], 0xBAE6FD, 0x60A5FA),
+    v("Graphite", Gruppe::Dunkel, [0x121212, 0x1C1C1E, 0xEDEDED], 0xE4E4E7, 0x8E8E96),
+    v("Neon", Gruppe::Schwarz, [0x000000, 0x0D0D0D, 0xEDEDED], 0x22D3EE, 0xA855F7),
+    v("Lava", Gruppe::Schwarz, [0x000000, 0x0D0D0D, 0xEDEDED], 0xF87171, 0xF59E0B),
+    v("Galaxy", Gruppe::Schwarz, [0x000000, 0x0D0D0D, 0xEDEDED], 0x8B5CF6, 0xEC4899),
+    v("Matrix", Gruppe::Schwarz, [0x000000, 0x0D0D0D, 0xEDEDED], 0x4ADE80, 0x14B8A6),
+    v("Daylight", Gruppe::Hell, [0xEEF2F9, 0xFFFFFF, 0x1B2430], 0x2563EB, 0x7C3AED),
+    v("Blossom", Gruppe::Hell, [0xFAF1F5, 0xFFFFFF, 0x33202A], 0xDB2777, 0xEA580C),
+    v("Mint", Gruppe::Hell, [0xEEF6F3, 0xFFFFFF, 0x17251F], 0x047857, 0x0E7490),
+    v("Sand", Gruppe::Hell, [0xF4EFE6, 0xFFFCF6, 0x2B2620], 0xC2410C, 0xA16207),
+];
+
+/// Die gewählte Vorlage (auch wenn gerade eigene Farben an sind)
+pub fn vorlage(d: &Design) -> &'static Vorlage {
+    VORLAGEN.iter().find(|v| v.name == d.vorlage).unwrap_or(&VORLAGEN[0])
+}
+
+/// Alle Farben einer Vorlage
+pub fn farben_von(v: &Vorlage) -> Farben {
+    if v.name == VORLAGEN[0].name {
+        QUIVER
+    } else {
+        ableiten(&v.farben)
+    }
+}
+
+fn farben_fuer(d: &Design) -> Farben {
+    match &d.eigenes {
+        Some(e) if d.eigenes_an => ableiten(e),
+        _ => farben_von(vorlage(d)),
+    }
+}
+
+/// Aus 5 Grundfarben alle anderen berechnen. Lesbarkeit geht vor: Schrift wird notfalls
+/// heller/dunkler gemacht, bis der Kontrast reicht (4,5 : 1, ganz leise Texte 3 : 1).
+fn ableiten(s: &Farbsatz) -> Farben {
+    let (fenster, flaeche) = (rgb(s.hintergrund), rgb(s.flaeche));
+    let (verlauf_a, verlauf_b) = (rgb(s.akzent), rgb(s.akzent_2));
+    let hell = helligkeit(flaeche) > 0.18;
+    let text = lesbar(lesbar(rgb(s.text), flaeche, 4.5), fenster, 4.5);
+    let stufe = |dunkel: f32, in_hell: f32| mische(flaeche, text, if hell { in_hell } else { dunkel });
+    // Schrift auf dem Verlauf muss an beiden Enden lesbar sein → weiß oder fast schwarz
+    let dunkle_schrift = mische(verlauf_a, Color32::BLACK, 0.88);
+    let schlechtestes = |f| kontrast(f, verlauf_a).min(kontrast(f, verlauf_b));
+    let auf_akzent =
+        if schlechtestes(Color32::WHITE) >= schlechtestes(dunkle_schrift) { Color32::WHITE } else { dunkle_schrift };
+    // Auf reinem Schwarz leuchtet es dezenter
+    let (ga, gb) = match (hell, helligkeit(fenster) < 0.002) {
+        (true, _) => (0.20, 0.15),
+        (_, true) => (0.17, 0.12),
+        _ => (0.23, 0.18),
+    };
+    let signal = |f| lesbar(f, flaeche, 4.5);
+    Farben {
+        fenster,
+        leiste: mische(fenster, flaeche, 0.45),
+        flaeche,
+        flaeche_hover: stufe(0.05, 0.05),
+        flaeche_aktiv: mische(flaeche, verlauf_a, 0.2),
+        feld: if hell { stufe(0.0, 0.05) } else { mische(fenster, Color32::BLACK, 0.2) },
+        linie: stufe(0.10, 0.15),
+        linie_fein: stufe(0.06, 0.09),
+        steuer: stufe(0.12, 0.13),
+        steuer_hover: stufe(0.18, 0.21),
+        text,
+        text_2: lesbar(mische(text, flaeche, 0.38), flaeche, 4.5),
+        text_3: lesbar(mische(text, flaeche, 0.6), flaeche, 3.0),
+        akzent: lesbar(verlauf_a, flaeche, 4.5),
+        verlauf_a,
+        verlauf_b,
+        auf_akzent,
+        gruen: signal(QUIVER.gruen),
+        gelb: signal(QUIVER.gelb),
+        rot: signal(QUIVER.rot),
+        glanz_a: deckkraft(verlauf_a, ga),
+        glanz_b: deckkraft(verlauf_b, gb),
+    }
+}
+
+/// Design übernehmen (jedes Bild aufrufen). Ein Vorlagen-Wechsel blendet kurz über,
+/// eigene Farben gelten sofort (sonst hinkt das Fenster dem Farbwähler hinterher).
+pub fn design_anwenden(ctx: &egui::Context, d: &Design) {
+    let ziel = farben_fuer(d);
+    let ist = AKTIV.get();
+    if ist == ziel {
+        return;
+    }
+    let jetzt = ctx.input(|i| i.time);
+    let (mut von, nach, mut beginn) = WECHSEL.get();
+    if nach != ziel {
+        (von, beginn) = (ist, jetzt);
+        WECHSEL.set((von, ziel, beginn));
+    }
+    let t = if d.eigenes_an { 1.0 } else { ((jetzt - beginn) / 0.3) as f32 };
+    AKTIV.set(if t >= 1.0 { ziel } else { Farben::mischen(&von, &ziel, egui::emath::easing::cubic_out(t)) });
+    stil_farben(ctx);
+    ctx.request_repaint();
+}
+
+/// Helles Design?
+pub fn hell() -> bool {
+    helligkeit(flaeche()) > 0.18
+}
+
+/// Fläche einer Gruppe — lässt das Leuchten im Hintergrund leicht durch
+pub fn karte() -> Color32 {
+    mit_glanz(flaeche(), if hell() { 0.9 } else { 0.82 })
+}
+
+/// Navigation links — lässt das Leuchten stärker durch
+pub fn leiste_fuellung() -> Color32 {
+    mit_glanz(leiste(), 0.45)
+}
+
+fn mit_glanz(farbe: Color32, deck: f32) -> Color32 {
+    if glanz_a() == Color32::TRANSPARENT {
+        farbe
+    } else {
+        deckkraft(farbe, deck)
+    }
+}
+
+/// Fläche im Akzent-Verlauf des aktuellen Designs
+pub fn verlauf(p: &egui::Painter, rect: Rect, rund: impl Into<CornerRadius>, deck: f32) {
+    verlauf_mit(p, rect, rund, verlauf_a(), verlauf_b(), deck);
+}
+
+/// Fläche mit Farbverlauf von links oben nach rechts unten
+pub fn verlauf_mit(
+    p: &egui::Painter,
+    rect: Rect,
+    rund: impl Into<CornerRadius>,
+    von: Color32,
+    bis: Color32,
+    deck: f32,
+) {
+    if deck <= 0.0 {
+        return;
+    }
+    let rund = rund.into();
+    if von == bis {
+        p.rect_filled(rect, rund, deckkraft(von, deck));
+        return;
+    }
+    // Sehr dünne Flächen malt egui als Linie, dabei ginge die Textur verloren → selbst malen
+    if rect.height() < 6.0 {
+        let mut m = egui::Mesh::default();
+        for (x, farbe) in [(rect.left(), von), (rect.right(), bis)] {
+            m.colored_vertex(Pos2::new(x, rect.top()), deckkraft(farbe, deck));
+            m.colored_vertex(Pos2::new(x, rect.bottom()), deckkraft(farbe, deck));
+        }
+        m.add_triangle(0, 1, 2);
+        m.add_triangle(1, 2, 3);
+        p.add(m);
+        return;
+    }
+    let mitte = mische(von, bis, 0.5);
+    ecken_verlauf(p, rect, rund, [von, mitte, mitte, bis], deck);
+}
+
+/// Fläche, die weich zwischen 4 Eckfarben verläuft (links oben, rechts oben, links unten, rechts unten)
+pub fn ecken_verlauf(p: &egui::Painter, rect: Rect, rund: impl Into<CornerRadius>, ecken: [Color32; 4], deck: f32) {
+    // 2 × 2 Pixel reichen: Die Grafikkarte mischt dazwischen. Von Pixelmitte zu Pixelmitte → 0,25–0,75
+    let tex = textur(p.ctx(), egui::Id::unique(("ecken", ecken)), [2, 2], || ecken.to_vec());
+    let uv = Rect::from_min_max(Pos2::new(0.25, 0.25), Pos2::new(0.75, 0.75));
+    p.add(RectShape::filled(rect, rund, Color32::WHITE.gamma_multiply(deck)).with_texture(tex, uv));
+}
+
+/// Regenbogen-Leiste für den Farbton (0–360°)
+pub fn farbton_leiste(p: &egui::Painter, rect: Rect, rund: impl Into<CornerRadius>) {
+    let farben = [0xFF0000, 0xFFFF00, 0x00FF00, 0x00FFFF, 0x0000FF, 0xFF00FF, 0xFF0000]
+        .map(|h: u32| Color32::from_rgb((h >> 16) as u8, (h >> 8) as u8, h as u8));
+    let tex = textur(p.ctx(), egui::Id::unique("farbton"), [7, 1], || farben.to_vec());
+    let uv = Rect::from_min_max(Pos2::new(0.5 / 7.0, 0.5), Pos2::new(6.5 / 7.0, 0.5));
+    p.add(RectShape::filled(rect, rund, Color32::WHITE).with_texture(tex, uv));
+}
+
+/// Fensterhintergrund mit dem Leuchten in zwei Ecken
+pub fn hintergrund(p: &egui::Painter, rect: Rect, rund: impl Into<CornerRadius>, f: &Farben) {
+    if f.glanz_a == Color32::TRANSPARENT {
+        p.rect_filled(rect, rund, f.fenster);
+        return;
+    }
+    const B: usize = 48;
+    const H: usize = 36;
+    // Klein gerechnet und groß gezogen: weiche Übergänge ohne sichtbare Stufen
+    let tex = textur(p.ctx(), egui::Id::unique(("hintergrund", f)), [B, H], || {
+        let schein = |x: f32, y: f32| (1.0 - x.hypot(y)).clamp(0.0, 1.0).powf(1.4);
+        (0..B * H)
+            .map(|i| {
+                let (x, y) = ((i % B) as f32 / (B - 1) as f32, (i / B) as f32 / (H - 1) as f32);
+                let grund = f.fenster.blend(f.glanz_a.gamma_multiply(schein(x / 0.62, y / 0.75)));
+                grund.blend(f.glanz_b.gamma_multiply(schein((1.0 - x) / 0.65, (1.0 - y) / 0.8)))
+            })
+            .collect()
+    });
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    p.add(RectShape::filled(rect, rund, Color32::WHITE).with_texture(tex, uv));
+}
+
+/// Die gerade gültigen Farben
+pub fn aktuell() -> Farben {
+    AKTIV.get()
+}
+
+/// Kleine Textur: einmal gerechnet, dann gemerkt
+fn textur(
+    ctx: &egui::Context,
+    id: egui::Id,
+    groesse: [usize; 2],
+    pixel: impl FnOnce() -> Vec<Color32>,
+) -> egui::TextureId {
+    TEXTUREN.with_borrow_mut(|alle| {
+        // Beim Farbwählen und Überblenden kommen laufend neue dazu → ab und zu leeren
+        if alle.len() > 200 && !alle.contains_key(&id) {
+            alle.clear();
+        }
+        alle.entry(id)
+            .or_insert_with(|| {
+                ctx.load_texture("design", egui::ColorImage::new(groesse, pixel()), egui::TextureOptions::LINEAR)
+            })
+            .id()
+    })
+}
 
 // ── Abstände (immer Vielfache von 4) ────────────────────────
 pub const A1: f32 = 4.0;
@@ -83,6 +432,31 @@ pub fn mische(a: Color32, b: Color32, t: f32) -> Color32 {
 /// Farbe mit anderer Deckkraft (0.0–1.0)
 pub fn deckkraft(farbe: Color32, faktor: f32) -> Color32 {
     farbe.gamma_multiply(faktor.clamp(0.0, 1.0))
+}
+
+/// Empfundene Helligkeit 0–1 (nach WCAG)
+fn helligkeit(f: Color32) -> f32 {
+    let l = |x: u8| {
+        let x = x as f32 / 255.0;
+        if x <= 0.03928 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * l(f.r()) + 0.7152 * l(f.g()) + 0.0722 * l(f.b())
+}
+
+/// Kontrast zweier Farben: 1 (gleich) bis 21 (schwarz auf weiß)
+pub fn kontrast(a: Color32, b: Color32) -> f32 {
+    let (a, b) = (helligkeit(a), helligkeit(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// Farbe so weit Richtung Schwarz bzw. Weiß schieben, bis sie auf `grund` lesbar ist
+fn lesbar(farbe: Color32, grund: Color32, mindestens: f32) -> Color32 {
+    let ziel = if helligkeit(grund) > 0.18 { Color32::BLACK } else { Color32::WHITE };
+    (0..=20).map(|i| mische(farbe, ziel, i as f32 / 20.0)).find(|f| kontrast(*f, grund) >= mindestens).unwrap_or(ziel)
 }
 
 /// Config-Farbe [r, g, b, a] → egui-Farbe
@@ -157,46 +531,13 @@ pub fn asien_schriften(ctx: &egui::Context) {
 static ASIEN: AtomicBool = AtomicBool::new(false);
 
 /// Stellt das ganze Aussehen von egui auf unseren Stil um (einmal beim Start).
-pub fn stil_setzen(ctx: &egui::Context) {
+pub fn stil_setzen(ctx: &egui::Context, design: &Design) {
+    AKTIV.set(farben_fuer(design));
     if matches!(crate::sprache::aktiv().code, "zh" | "ja") {
         ASIEN.store(true, Ordering::Relaxed);
     }
     schriften_laden(ctx);
     let mut stil = (*ctx.global_style()).clone();
-    let v = &mut stil.visuals;
-    *v = egui::Visuals::dark();
-    v.override_text_color = Some(TEXT);
-    v.panel_fill = FENSTER;
-    v.window_fill = FLAECHE; // z. B. der Farbwähler
-    v.window_stroke = Stroke::new(1.0, LINIE);
-    v.window_corner_radius = CornerRadius::same(R_GROSS);
-    v.window_shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(110) };
-    v.popup_shadow = v.window_shadow;
-    v.extreme_bg_color = FELD; // Texteingabe
-    v.faint_bg_color = FLAECHE;
-    v.selection.bg_fill = deckkraft(AKZENT, 0.45);
-    v.selection.stroke = Stroke::new(1.0, TEXT);
-    v.text_cursor.stroke = Stroke::new(1.5, AKZENT);
-    v.hyperlink_color = AKZENT;
-    v.slider_trailing_fill = true;
-
-    let rund = CornerRadius::same(R_MITTEL);
-    for (w, fuellung) in [
-        (&mut v.widgets.inactive, STEUER),
-        (&mut v.widgets.hovered, STEUER_HOVER),
-        (&mut v.widgets.active, AKZENT),
-        (&mut v.widgets.open, STEUER_HOVER),
-    ] {
-        w.bg_fill = fuellung;
-        w.weak_bg_fill = fuellung;
-        w.corner_radius = rund;
-        w.bg_stroke = Stroke::NONE;
-        w.fg_stroke = Stroke::new(1.5, TEXT);
-    }
-    v.widgets.noninteractive.corner_radius = rund;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINIE);
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT_2);
-
     let s = &mut stil.spacing;
     s.item_spacing = Vec2::new(A2, A2);
     s.interact_size.y = KNOPF_HOEHE;
@@ -205,6 +546,10 @@ pub fn stil_setzen(ctx: &egui::Context) {
     s.scroll = egui::style::ScrollStyle::thin();
     s.scroll.bar_width = 6.0;
     s.scroll.floating = true;
+    // Keine Rille hinter dem Rollbalken (sie wäre auf dem Leuchten als Strich zu sehen)
+    s.scroll.dormant_background_opacity = 0.0;
+    s.scroll.active_background_opacity = 0.0;
+    s.scroll.interact_background_opacity = 0.0;
 
     use egui::{FontFamily::Proportional, FontId, TextStyle};
     stil.text_styles = [
@@ -218,4 +563,76 @@ pub fn stil_setzen(ctx: &egui::Context) {
     stil.animation_time = 0.18;
 
     ctx.all_styles_mut(|s| *s = stil.clone()); // für helles UND dunkles Windows-Design
+    stil_farben(ctx);
+}
+
+/// Die Farben von egui selbst (Listen, Farbwähler, Textauswahl …) ans Design anpassen
+fn stil_farben(ctx: &egui::Context) {
+    let mut visuals = if hell() { egui::Visuals::light() } else { egui::Visuals::dark() };
+    let v = &mut visuals;
+    v.override_text_color = Some(text());
+    v.panel_fill = fenster();
+    v.window_fill = flaeche(); // z. B. der Farbwähler
+    v.window_stroke = Stroke::new(1.0, linie());
+    v.window_corner_radius = CornerRadius::same(R_GROSS);
+    v.window_shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(110) };
+    v.popup_shadow = v.window_shadow;
+    v.extreme_bg_color = feld(); // Texteingabe
+    v.faint_bg_color = flaeche();
+    v.selection.bg_fill = deckkraft(akzent(), 0.45);
+    v.selection.stroke = Stroke::new(1.0, text());
+    v.text_cursor.stroke = Stroke::new(1.5, akzent());
+    v.hyperlink_color = akzent();
+    v.slider_trailing_fill = true;
+
+    let rund = CornerRadius::same(R_MITTEL);
+    for (w, fuellung) in [
+        (&mut v.widgets.inactive, steuer()),
+        (&mut v.widgets.hovered, steuer_hover()),
+        (&mut v.widgets.active, akzent()),
+        (&mut v.widgets.open, steuer_hover()),
+    ] {
+        w.bg_fill = fuellung;
+        w.weak_bg_fill = fuellung;
+        w.corner_radius = rund;
+        w.bg_stroke = Stroke::NONE;
+        w.fg_stroke = Stroke::new(1.5, text());
+    }
+    v.widgets.noninteractive.corner_radius = rund;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, linie());
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, text_2());
+    ctx.all_styles_mut(|s| s.visuals = visuals.clone());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jede_vorlage_ist_lesbar() {
+        for v in VORLAGEN {
+            let f = farben_von(v);
+            let k = |a, b| kontrast(a, b);
+            assert!(k(f.text, f.flaeche) >= 4.5 && k(f.text, f.fenster) >= 4.5, "{}: Text", v.name);
+            assert!(k(f.text_2, f.flaeche) >= 4.5, "{}: Erklärungen", v.name);
+            assert!(k(f.akzent, f.flaeche) >= 4.5, "{}: Akzent", v.name);
+            // Schrift auf Knöpfen, an beiden Enden des Verlaufs
+            let knopf = k(f.auf_akzent, f.verlauf_a).min(k(f.auf_akzent, f.verlauf_b));
+            assert!(knopf >= 3.0, "{}: Knopf {knopf}", v.name);
+        }
+        // Auch unlesbare eigene Farben werden gerettet
+        let grau = [120; 3];
+        let f = ableiten(&Farbsatz { hintergrund: grau, flaeche: grau, text: grau, akzent: grau, akzent_2: grau });
+        assert!(kontrast(f.text, f.flaeche) >= 4.5);
+    }
+
+    #[test]
+    fn standard_und_unbekannt() {
+        assert!(farben_fuer(&Design::default()) == QUIVER);
+        assert!(farben_fuer(&Design { vorlage: "gibt es nicht".into(), ..Default::default() }) == QUIVER);
+        // Die Grundfarben von "Quiver" (Start für eigene Farben) passen zum Standard
+        let q = &VORLAGEN[0].farben;
+        assert!(rgb(q.hintergrund) == QUIVER.fenster && rgb(q.flaeche) == QUIVER.flaeche);
+        assert!(rgb(q.text) == QUIVER.text && rgb(q.akzent) == QUIVER.verlauf_a);
+    }
 }

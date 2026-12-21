@@ -2,9 +2,9 @@
 
 use super::bausteine::{self as b, Art};
 use super::thema::{self as t, A1, A2, A5};
-use super::{system, EinstellungsApp};
+use super::{datei_stamm, system, EinstellungsApp};
 use crate::sprache::{tr, trf, SPRACHEN};
-use crate::{autostart, config};
+use crate::{autostart, config, lage};
 use eframe::egui;
 
 impl EinstellungsApp {
@@ -49,10 +49,7 @@ impl EinstellungsApp {
         };
         b::aufklappbar(ui, egui::Id::unique("hdr_programme"), tr("HDR automatisch für Programme"), &status, |g| {
             for (i, regel) in regeln.iter().enumerate() {
-                let name = std::path::Path::new(&regel.pfad)
-                    .file_stem()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| regel.pfad.clone());
+                let name = datei_stamm(&regel.pfad);
                 let aktuell = regel
                     .monitor
                     .as_ref()
@@ -158,7 +155,7 @@ impl EinstellungsApp {
                 import = b::knopf(ui, tr("Importieren …"), Art::Normal).clicked();
             });
             if let Some((text, gut)) = &meldung {
-                g.frei(|ui| b::hinweis(ui, text, if *gut { t::GRUEN } else { t::ROT }));
+                g.frei(|ui| b::hinweis(ui, text, if *gut { t::gruen() } else { t::rot() }));
             }
         });
         if export {
@@ -215,20 +212,24 @@ impl EinstellungsApp {
             self.sicherung = Some((tr("Das ist keine gültige Quiver-Sicherung.").into(), false));
             return;
         };
+        if lage::config_ueberlappt(&neu) && !lage::config_ueberlappt(&self.config) {
+            self.warnen(jetzt, tr("Würde ein anderes Dock überdecken"));
+            return;
+        }
         let anzahl = neu.docks.len();
         config::speichere(&neu);
         self.config = neu.clone();
         self.gespeichert = neu;
         self.auswahl = 0;
+        self.apps.entfernt = None; // "Rückgängig" würde sonst eine alte App einfügen
         system::dock_benachrichtigen();
         self.gespeichert_melden(jetzt);
         self.sicherung = Some((trf("Wiederhergestellt: {anzahl} Dock(s)", &[("anzahl", &anzahl)]), true));
     }
 }
 
-/// Alle Sprachen als Chips (brechen bei schmalem Fenster um). `""` = Automatisch.
+/// Sprache als aufklappbare Liste (statt vieler Knöpfe). `""` = Automatisch.
 /// Gibt das Kürzel der neu gewählten Sprache zurück.
-/// Sprache als aufklappbare Liste (statt vieler Knöpfe). Gibt die neu gewählte zurück.
 fn sprach_auswahl(ui: &mut egui::Ui, aktuell: &str) -> Option<String> {
     let windows = SPRACHEN[crate::sprache::windows_sprache()].name;
     let automatisch = trf("Automatisch ({sprache})", &[("sprache", &windows)]);

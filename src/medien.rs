@@ -11,6 +11,7 @@
 use crate::icons::Icon;
 use std::ffi::c_void;
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -76,14 +77,17 @@ pub enum Befehl {
 
 /// Aktueller Stand (None = nichts spielt / keine Mediensteuerung)
 pub static STAND: Mutex<Option<Stand>> = Mutex::new(None);
+/// Fenster, das Änderungen gemeldet bekommt
+static EMPFAENGER: AtomicIsize = AtomicIsize::new(0);
 static KANAL: OnceLock<Mutex<Sender<Befehl>>> = OnceLock::new();
 
 /// Befehl schicken. Startet den Thread beim ersten Mal. `melden`: Fenster, das bei Änderungen
 /// die Nachricht `nachricht` bekommt.
 pub fn senden(befehl: Befehl, melden: isize, nachricht: u32) {
+    EMPFAENGER.store(melden, Ordering::Relaxed);
     let kanal = KANAL.get_or_init(|| {
         let (tx, rx) = channel();
-        std::thread::spawn(move || unsafe { schleife(rx, melden, nachricht) });
+        std::thread::spawn(move || unsafe { schleife(rx, nachricht) });
         Mutex::new(tx)
     });
     if let Ok(k) = kanal.lock() {
@@ -147,12 +151,13 @@ mod platz {
     pub const ERGEBNIS: usize = 8; // IAsyncOperation.GetResults
 }
 
-unsafe fn funktion<F: Copy>(obj: Zeiger, nr: usize) -> F {
+/// Methode Nummer `nr` eines COM-Objekts (auch von ton.rs benutzt)
+pub(crate) unsafe fn funktion<F: Copy>(obj: Zeiger, nr: usize) -> F {
     let tabelle = *(obj as *const *const usize);
     std::mem::transmute_copy(&*tabelle.add(nr))
 }
 
-unsafe fn freigeben(obj: Zeiger) {
+pub(crate) unsafe fn freigeben(obj: Zeiger) {
     if !obj.is_null() {
         funktion::<unsafe extern "system" fn(Zeiger) -> u32>(obj, platz::RELEASE)(obj);
     }
@@ -314,7 +319,11 @@ unsafe fn cover_laden(quelle: Zeiger) -> Option<Icon> {
     let mut hbm: HBITMAP = null_mut();
     GdipCreateHBITMAPFromBitmap(bild, &mut hbm, 0xFF00_0000);
     GdipDisposeImage(bild as *mut GpImage);
-    if hbm.is_null() || b == 0 || h == 0 {
+    if hbm.is_null() {
+        return None;
+    }
+    if b == 0 || h == 0 {
+        DeleteObject(hbm);
         return None;
     }
     let pixel = crate::icons::lies_bitmap(hbm, b as i32, h as i32);
@@ -335,7 +344,7 @@ fn quadrat(pixel: &[u32], b: i32, h: i32) -> Icon {
     crate::icons::verkleinern(&Icon { breite: seite, hoehe: seite, pixel: neu }, 300)
 }
 
-unsafe fn schleife(rx: Receiver<Befehl>, melden: isize, nachricht: u32) {
+unsafe fn schleife(rx: Receiver<Befehl>, nachricht: u32) {
     use windows_sys::Win32::Graphics::GdiPlus::{GdiplusStartup, GdiplusStartupInput};
     use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
     RoInitialize(1); // Multithreaded
@@ -414,7 +423,7 @@ unsafe fn schleife(rx: Receiver<Befehl>, melden: isize, nachricht: u32) {
         };
         if geaendert {
             *STAND.lock().unwrap_or_else(|e| e.into_inner()) = neu.clone();
-            PostMessageW(melden as _, nachricht, 0, 0);
+            PostMessageW(EMPFAENGER.load(Ordering::Relaxed) as _, nachricht, 0, 0);
         }
         letzter = neu;
     }

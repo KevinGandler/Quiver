@@ -11,6 +11,8 @@ use std::cell::{Cell, RefCell};
 pub enum Sprung {
     Dock(usize, u8), // Dock-Nummer, Reiter
     Allgemein,
+    Musik,
+    Design,
     Animationen,
     Info,
 }

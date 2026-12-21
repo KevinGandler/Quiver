@@ -8,6 +8,7 @@
 //
 // Klickt man dort auf "Deinstallieren", startet Windows "quiver.exe --deinstallieren".
 
+use crate::icons::breit;
 use crate::sprache::tr;
 use std::ptr::null_mut;
 use windows_sys::w;
@@ -19,10 +20,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const SCHLUESSEL: *const u16 = w!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Quiver");
-
-fn breit(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
-}
 
 /// Quiver als installierte App eintragen (bei jedem Start — so stimmen Pfad und Version immer)
 pub fn registrieren() {

@@ -76,13 +76,13 @@ pub fn fenster_icon() -> egui::IconData {
 pub fn seiten_titel(ui: &mut egui::Ui, titel: &str, untertitel: &str) {
     let (kopf, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), KOPF_HOEHE), Sense::hover());
     let p = ui.painter();
-    p.text(Pos2::new(kopf.left(), kopf.top() + 19.0), egui::Align2::LEFT_CENTER, titel, t::fett(t::S_TITEL), t::TEXT);
+    p.text(Pos2::new(kopf.left(), kopf.top() + 19.0), egui::Align2::LEFT_CENTER, titel, t::fett(t::S_TITEL), t::text());
     p.text(
         Pos2::new(kopf.left(), kopf.top() + 46.0),
         egui::Align2::LEFT_CENTER,
         untertitel,
         t::normal(t::S_HINWEIS + 0.5),
-        t::TEXT_2,
+        t::text_2(),
     );
 }
 
@@ -98,7 +98,7 @@ pub fn hinweis(ui: &mut egui::Ui, text: &str, farbe: Color32) {
 pub fn trennlinie(ui: &mut egui::Ui) {
     let breite = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(breite, 1.0), Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, t::LINIE_FEIN);
+    ui.painter().rect_filled(rect, 0.0, t::linie_fein());
 }
 
 /// Rollbarer Bereich für den Inhalt einer Seite. Der (schmale, schwebende) Rollbalken sitzt
@@ -132,7 +132,7 @@ pub fn gruppe(ui: &mut egui::Ui, titel: &str, inhalt: impl FnOnce(&mut Gruppe)) 
         return;
     }
     if !titel.is_empty() {
-        ui.add(egui::Label::new(egui::RichText::new(titel).font(t::fett(t::S_ABSCHNITT)).color(t::TEXT_2)));
+        ui.add(egui::Label::new(egui::RichText::new(titel).font(t::fett(t::S_ABSCHNITT)).color(t::text_2())));
         ui.add_space(A1);
     }
     kasten(ui, |ui| {
@@ -145,8 +145,8 @@ pub fn gruppe(ui: &mut egui::Ui, titel: &str, inhalt: impl FnOnce(&mut Gruppe)) 
 /// Der Kasten einer Gruppe (Hintergrund, feiner Rand, runde Ecken)
 fn kasten<R>(ui: &mut egui::Ui, inhalt: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new()
-        .fill(t::FLAECHE)
-        .stroke(Stroke::new(1.0, t::LINIE))
+        .fill(t::karte())
+        .stroke(Stroke::new(1.0, t::linie()))
         .corner_radius(CornerRadius::same(t::R_GROSS))
         .inner_margin(egui::Margin::symmetric(A4 as i8, A1 as i8))
         .show(ui, |ui| {
@@ -248,7 +248,7 @@ impl Gruppe<'_> {
             }
             ui.add_space(A1);
             let text = format!("#{:02X}{:02X}{:02X} · {:.0} %", wert[0], wert[1], wert[2], wert[3] as f32 / 2.55);
-            ui.label(egui::RichText::new(text).size(t::S_HINWEIS).color(t::TEXT_2));
+            ui.label(egui::RichText::new(text).size(t::S_HINWEIS).color(t::text_2()));
         });
     }
 
@@ -282,7 +282,7 @@ fn treffer_kopf(ui: &mut egui::Ui, titel: &str) {
     let text = if titel.is_empty() { ort } else { format!("{ort} › {titel}") };
     ui.add_space(A2);
     let a = ui.add(
-        egui::Label::new(egui::RichText::new(text).font(t::fett(t::S_KLEIN)).color(t::AKZENT)).sense(Sense::click()),
+        egui::Label::new(egui::RichText::new(text).font(t::fett(t::S_KLEIN)).color(t::akzent())).sense(Sense::click()),
     );
     if a.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         super::suche::springen();
@@ -312,9 +312,9 @@ pub fn zeile(ui: &mut egui::Ui, name: &str, hinweis: &str, breite: f32, rechts: 
 
     // Texte vorab setzen (mit Umbruch) → ihre Höhe ist bekannt
     let p = ui.painter();
-    let name_g = p.layout(name.to_string(), t::normal(t::S_ZEILE), t::TEXT, text_breite);
+    let name_g = p.layout(name.to_string(), t::normal(t::S_ZEILE), t::text(), text_breite);
     let hinweis_g =
-        (!hinweis.is_empty()).then(|| p.layout(hinweis.to_string(), t::normal(t::S_HINWEIS), t::TEXT_2, text_breite));
+        (!hinweis.is_empty()).then(|| p.layout(hinweis.to_string(), t::normal(t::S_HINWEIS), t::text_2(), text_breite));
     let text_h = name_g.size().y + hinweis_g.as_ref().map_or(0.0, |g| 2.0 + g.size().y);
 
     let steuer_h = 32.0;
@@ -325,9 +325,9 @@ pub fn zeile(ui: &mut egui::Ui, name: &str, hinweis: &str, breite: f32, rechts: 
     let y = if gestapelt { rect.top() + A3 } else { rect.center().y - text_h / 2.0 };
     let unter = y + name_g.size().y + 2.0;
     let p = ui.painter();
-    p.galley(Pos2::new(rect.left(), y), name_g, t::TEXT);
+    p.galley(Pos2::new(rect.left(), y), name_g, t::text());
     if let Some(g) = hinweis_g {
-        p.galley(Pos2::new(rect.left(), unter), g, t::TEXT_2);
+        p.galley(Pos2::new(rect.left(), unter), g, t::text_2());
     }
 
     // Bedienelement: rechts mittig — oder unter dem Text, links beginnend
@@ -376,26 +376,26 @@ pub fn aufklappbar_mit_abstand(
         super::symbole::pfeil(
             p,
             Pos2::new(rect.left() + 6.0, rect.center().y),
-            t::mische(t::TEXT_2, t::TEXT, h),
+            t::mische(t::text_2(), t::text(), h),
             offen,
         );
         let x = rect.left() + 22.0;
         if hinweis.is_empty() {
-            p.text(Pos2::new(x, rect.center().y), egui::Align2::LEFT_CENTER, titel, t::normal(t::S_ZEILE), t::TEXT);
+            p.text(Pos2::new(x, rect.center().y), egui::Align2::LEFT_CENTER, titel, t::normal(t::S_ZEILE), t::text());
         } else {
             p.text(
                 Pos2::new(x, rect.center().y - 8.0),
                 egui::Align2::LEFT_CENTER,
                 titel,
                 t::normal(t::S_ZEILE),
-                t::TEXT,
+                t::text(),
             );
             p.text(
                 Pos2::new(x, rect.center().y + 9.0),
                 egui::Align2::LEFT_CENTER,
                 hinweis,
                 t::normal(t::S_HINWEIS),
-                t::TEXT_2,
+                t::text_2(),
             );
         }
         if a.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -422,13 +422,19 @@ pub fn kippschalter(ui: &mut egui::Ui, wert: &mut bool) -> egui::Response {
     let h = hover_anim(ui.ctx(), antwort.id.with("h"), antwort.hovered());
     let p = ui.painter();
     let rund = CornerRadius::same(11);
-    let aus = t::mische(t::STEUER, t::STEUER_HOVER, h);
-    p.rect_filled(rect, rund, t::mische(aus, t::mische(t::AKZENT, Color32::WHITE, 0.08 * h), an));
+    let aus = t::mische(t::steuer(), t::steuer_hover(), h);
+    p.rect_filled(rect, rund, aus);
+    t::verlauf(p, rect, rund, an);
+    p.rect_filled(rect, rund, Color32::WHITE.gamma_multiply(0.08 * h * an));
     let x = egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, an);
     let knopf = egui::lerp(6.5..=8.0, an) + 0.8 * h;
-    p.circle_filled(Pos2::new(x, rect.center().y), knopf, t::mische(t::TEXT_2, Color32::WHITE, an.max(h)));
+    p.circle_filled(
+        Pos2::new(x, rect.center().y),
+        knopf,
+        t::mische(t::text_2(), t::mische(t::text(), t::auf_akzent(), an), an.max(h)),
+    );
     if antwort.has_focus() {
-        p.rect_stroke(rect.expand(2.0), CornerRadius::same(13), Stroke::new(1.5, t::AKZENT), StrokeKind::Outside);
+        p.rect_stroke(rect.expand(2.0), CornerRadius::same(13), Stroke::new(1.5, t::akzent()), StrokeKind::Outside);
     }
     antwort.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -477,15 +483,15 @@ pub fn schieber<T: egui::emath::Numeric>(
     let h = hover_anim(ui.ctx(), antwort.id, antwort.hovered() || antwort.dragged());
     let p = ui.painter();
     let leiste = Rect::from_min_max(Pos2::new(schiene.left(), y - 2.0), Pos2::new(schiene.right(), y + 2.0));
-    p.rect_filled(leiste, CornerRadius::same(2), t::STEUER);
+    p.rect_filled(leiste, CornerRadius::same(2), t::steuer());
     let gefuellt = Rect::from_min_max(leiste.min, Pos2::new(x, leiste.max.y));
-    p.rect_filled(gefuellt, CornerRadius::same(2), t::AKZENT);
+    t::verlauf(p, gefuellt, 2, 1.0);
     if h > 0.01 {
-        p.circle_filled(Pos2::new(x, y), 12.0, t::deckkraft(t::AKZENT, 0.18 * h));
+        p.circle_filled(Pos2::new(x, y), 12.0, t::deckkraft(t::akzent(), 0.18 * h));
     }
-    p.circle_filled(Pos2::new(x, y), 7.5 + 0.8 * h, Color32::WHITE);
+    p.circle_filled(Pos2::new(x, y), 7.5 + 0.8 * h, if t::hell() { t::akzent() } else { Color32::WHITE });
     if antwort.has_focus() {
-        p.circle_stroke(Pos2::new(x, y), 10.0, Stroke::new(1.5, t::AKZENT));
+        p.circle_stroke(Pos2::new(x, y), 10.0, Stroke::new(1.5, t::akzent()));
     }
     antwort.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -521,8 +527,8 @@ fn wert_feld<T: egui::emath::Numeric>(ui: &mut egui::Ui, wert: &mut T, bereich: 
     let p = ui.painter().clone();
     match puffer {
         Some(mut eingabe) => {
-            p.rect_filled(rect, rund, t::FELD);
-            p.rect_stroke(rect, rund, Stroke::new(1.0, t::AKZENT), StrokeKind::Inside);
+            p.rect_filled(rect, rund, t::feld());
+            p.rect_stroke(rect, rund, Stroke::new(1.0, t::akzent()), StrokeKind::Inside);
             let feld = ui.put(
                 rect.shrink2(Vec2::new(A1, 0.0)),
                 egui::TextEdit::singleline(&mut eingabe)
@@ -556,9 +562,14 @@ fn wert_feld<T: egui::emath::Numeric>(ui: &mut egui::Ui, wert: &mut T, bereich: 
         }
         None => {
             let h = hover_anim(ui.ctx(), antwort.id, antwort.hovered());
-            p.rect_filled(rect, rund, t::FELD);
-            p.rect_stroke(rect, rund, Stroke::new(1.0, t::mische(t::LINIE, t::STEUER_HOVER, h)), StrokeKind::Inside);
-            p.text(rect.center(), egui::Align2::CENTER_CENTER, text, t::normal(t::S_HINWEIS), t::TEXT);
+            p.rect_filled(rect, rund, t::feld());
+            p.rect_stroke(
+                rect,
+                rund,
+                Stroke::new(1.0, t::mische(t::linie(), t::steuer_hover(), h)),
+                StrokeKind::Inside,
+            );
+            p.text(rect.center(), egui::Align2::CENTER_CENTER, text, t::normal(t::S_HINWEIS), t::text());
             antwort.on_hover_text(tr("Klicken und Wert eintippen")).on_hover_cursor(egui::CursorIcon::Text);
         }
     }
@@ -577,8 +588,8 @@ fn zahl_lesen(text: &str) -> Option<f64> {
 /// Texteingabe in einem dunklen Feld
 pub fn textfeld(ui: &mut egui::Ui, text: &mut String, max_zeichen: usize, breite: f32) -> egui::Response {
     let rahmen = egui::Frame::new()
-        .fill(t::FELD)
-        .stroke(Stroke::new(1.0, t::LINIE))
+        .fill(t::feld())
+        .stroke(Stroke::new(1.0, t::linie()))
         .corner_radius(CornerRadius::same(t::R_MITTEL))
         .inner_margin(egui::Margin::symmetric(A3 as i8, A2 as i8))
         .show(ui, |ui| {
@@ -596,7 +607,7 @@ pub fn textfeld(ui: &mut egui::Ui, text: &mut String, max_zeichen: usize, breite
         ui.painter().rect_stroke(
             rahmen.response.rect,
             CornerRadius::same(t::R_MITTEL),
-            Stroke::new(1.0, t::AKZENT),
+            Stroke::new(1.0, t::akzent()),
             StrokeKind::Inside,
         );
     }
@@ -609,7 +620,7 @@ pub fn segmente_breite(ui: &egui::Ui, namen: &[&str]) -> f32 {
 }
 
 fn text_breite(ui: &egui::Ui, text: &str, schrift: egui::FontId) -> f32 {
-    ui.painter().layout_no_wrap(text.to_string(), schrift, t::TEXT).size().x
+    ui.painter().layout_no_wrap(text.to_string(), schrift, t::text()).size().x
 }
 
 /// Mehrere Möglichkeiten nebeneinander, eine ist gewählt — die Markierung gleitet zur gewählten.
@@ -626,8 +637,8 @@ pub fn segmente(
     let breiten: Vec<f32> = namen.iter().map(|n| text_breite(ui, n, schrift.clone()) + 24.0).collect();
     let (rahmen, _) = ui.allocate_exact_size(Vec2::new(breiten.iter().sum::<f32>() + 6.0, 30.0), Sense::hover());
     let p = ui.painter().clone();
-    p.rect_filled(rahmen, CornerRadius::same(t::R_MITTEL), t::FELD);
-    p.rect_stroke(rahmen, CornerRadius::same(t::R_MITTEL), Stroke::new(1.0, t::LINIE), StrokeKind::Inside);
+    p.rect_filled(rahmen, CornerRadius::same(t::R_MITTEL), t::feld());
+    p.rect_stroke(rahmen, CornerRadius::same(t::R_MITTEL), Stroke::new(1.0, t::linie()), StrokeKind::Inside);
 
     let mut x = rahmen.left() + 3.0;
     let knoepfe: Vec<Rect> = breiten
@@ -651,8 +662,8 @@ pub fn segmente(
         Pos2::new(egui::lerp(a.left()..=b.left(), anteil), a.top()),
         Vec2::new(egui::lerp(a.width()..=b.width(), anteil), a.height()),
     );
-    p.rect_filled(markierung, CornerRadius::same(t::R_KLEIN), t::FLAECHE_AKTIV);
-    p.rect_stroke(markierung, CornerRadius::same(t::R_KLEIN), Stroke::new(1.0, t::STEUER_HOVER), StrokeKind::Inside);
+    p.rect_filled(markierung, CornerRadius::same(t::R_KLEIN), t::flaeche_aktiv());
+    p.rect_stroke(markierung, CornerRadius::same(t::R_KLEIN), Stroke::new(1.0, t::steuer_hover()), StrokeKind::Inside);
 
     let mut gewaehlt = None;
     for (i, (rect, name)) in knoepfe.iter().zip(namen).enumerate() {
@@ -660,11 +671,11 @@ pub fn segmente(
         let a = ui.interact(*rect, id.with(i), if gesperrt { Sense::hover() } else { Sense::click() });
         let h = hover_anim(ui.ctx(), a.id, a.hovered() && !gesperrt && i != aktuell);
         let farbe = if i == aktuell {
-            t::TEXT
+            t::text()
         } else if gesperrt {
-            t::TEXT_3
+            t::text_3()
         } else {
-            t::mische(t::TEXT_2, t::TEXT, h)
+            t::mische(t::text_2(), t::text(), h)
         };
         p.text(rect.center(), egui::Align2::CENTER_CENTER, *name, schrift.clone(), farbe);
         if gesperrt {
@@ -695,23 +706,26 @@ pub fn knopf(ui: &mut egui::Ui, text: &str, art: Art) -> egui::Response {
     let h = hover_anim(ui.ctx(), antwort.id, antwort.hovered() && aktiv);
     let gedrueckt = antwort.is_pointer_button_down_on();
     let (fuellung, rand, schrift_farbe) = match art {
-        Art::Primaer => (t::mische(t::AKZENT, Color32::WHITE, 0.1 * h), Color32::TRANSPARENT, Color32::WHITE),
-        Art::Normal => (t::mische(t::STEUER, t::STEUER_HOVER, h), Color32::TRANSPARENT, t::TEXT),
+        Art::Primaer => (Color32::WHITE.gamma_multiply(0.1 * h), Color32::TRANSPARENT, t::auf_akzent()),
+        Art::Normal => (t::mische(t::steuer(), t::steuer_hover(), h), Color32::TRANSPARENT, t::text()),
         Art::Gefahr => (
-            t::deckkraft(t::ROT, 0.08 + 0.12 * h),
-            t::deckkraft(t::ROT, 0.35 + 0.3 * h),
-            t::mische(t::ROT, Color32::WHITE, 0.25),
+            t::deckkraft(t::rot(), 0.08 + 0.12 * h),
+            t::deckkraft(t::rot(), 0.35 + 0.3 * h),
+            t::mische(t::rot(), t::text(), 0.25),
         ),
     };
     let rect = if gedrueckt { rect.shrink(0.5) } else { rect };
     let deck = if aktiv { 1.0 } else { 0.45 };
     let p = ui.painter();
+    if art == Art::Primaer {
+        t::verlauf(p, rect, t::R_MITTEL, deck); // `fuellung` hellt ihn beim Drüberfahren auf
+    }
     p.rect_filled(rect, CornerRadius::same(t::R_MITTEL), t::deckkraft(fuellung, deck));
     if rand != Color32::TRANSPARENT {
         p.rect_stroke(rect, CornerRadius::same(t::R_MITTEL), Stroke::new(1.0, rand), StrokeKind::Inside);
     }
     if antwort.has_focus() {
-        p.rect_stroke(rect.expand(2.0), CornerRadius::same(10), Stroke::new(1.5, t::AKZENT), StrokeKind::Outside);
+        p.rect_stroke(rect.expand(2.0), CornerRadius::same(10), Stroke::new(1.5, t::akzent()), StrokeKind::Outside);
     }
     p.text(rect.center(), egui::Align2::CENTER_CENTER, text, schrift, t::deckkraft(schrift_farbe, deck));
     if aktiv {
@@ -733,9 +747,9 @@ pub fn symbol_knopf(
     let a = ui.interact(rect, id, Sense::click());
     let h = hover_anim(ui.ctx(), a.id, a.hovered());
     let rot = ui.ctx().animate_bool_with_time(a.id.with("rot"), scharf, 0.15);
-    let grund = t::mische(t::STEUER, t::ROT, rot);
+    let grund = t::mische(t::steuer(), t::rot(), rot);
     ui.painter().rect_filled(rect, CornerRadius::same(t::R_MITTEL), t::deckkraft(grund, 0.55 * h + 0.25 * rot));
-    let farbe = t::mische(t::mische(t::TEXT_2, t::TEXT, h), t::mische(t::ROT, Color32::WHITE, 0.2), rot);
+    let farbe = t::mische(t::mische(t::text_2(), t::text(), h), t::mische(t::rot(), t::text(), 0.2), rot);
     malen(ui.painter(), rect.center(), farbe);
     a.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -746,7 +760,11 @@ pub fn reiter(ui: &mut egui::Ui, id: egui::Id, namen: &[&str], aktuell: usize) -
     let breite = ui.available_width();
     let (rahmen, _) = ui.allocate_exact_size(Vec2::new(breite, 38.0), Sense::hover());
     let p = ui.painter().clone();
-    p.rect_filled(Rect::from_min_max(Pos2::new(rahmen.left(), rahmen.bottom() - 1.0), rahmen.max), 0.0, t::LINIE_FEIN);
+    p.rect_filled(
+        Rect::from_min_max(Pos2::new(rahmen.left(), rahmen.bottom() - 1.0), rahmen.max),
+        0.0,
+        t::linie_fein(),
+    );
 
     // Plätze der Reiter (links ausgerichtet — der Text beginnt bündig mit dem Inhalt darunter)
     let mut x = rahmen.left() - A2;
@@ -769,17 +787,13 @@ pub fn reiter(ui: &mut egui::Ui, id: egui::Id, namen: &[&str], aktuell: usize) -
     let (a, b) = (felder[unten], felder[oben]);
     let links = egui::lerp(a.left()..=b.left(), anteil) + A2;
     let strich_b = egui::lerp(a.width()..=b.width(), anteil) - 2.0 * A2;
-    p.rect_filled(
-        Rect::from_min_size(Pos2::new(links, rahmen.bottom() - 2.0), Vec2::new(strich_b, 2.0)),
-        CornerRadius::same(1),
-        t::AKZENT,
-    );
+    t::verlauf(&p, Rect::from_min_size(Pos2::new(links, rahmen.bottom() - 2.0), Vec2::new(strich_b, 2.0)), 1, 1.0);
 
     let mut gewaehlt = None;
     for (i, (rect, name)) in felder.iter().zip(namen).enumerate() {
         let a = ui.interact(*rect, id.with(i), Sense::click());
         let h = hover_anim(ui.ctx(), a.id, a.hovered() && i != aktuell);
-        let farbe = if i == aktuell { t::TEXT } else { t::mische(t::TEXT_2, t::TEXT, h) };
+        let farbe = if i == aktuell { t::text() } else { t::mische(t::text_2(), t::text(), h) };
         p.text(rect.center() - Vec2::new(0.0, 1.0), egui::Align2::CENTER_CENTER, *name, schrift.clone(), farbe);
         if a.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && i != aktuell {
             gewaehlt = Some(i);
@@ -788,9 +802,36 @@ pub fn reiter(ui: &mut egui::Ui, id: egui::Id, namen: &[&str], aktuell: usize) -
     gewaehlt
 }
 
+/// Listen per Ziehen umsortieren: malt beim Ziehen eine Linie an die Stelle, wo die Zeile landet.
+/// Beim Loslassen kommt (Zeile, Lücke) zurück → damit `verschieben` aufrufen.
+pub fn umsortieren(ui: &egui::Ui, zeilen: &[egui::Response]) -> Option<(usize, usize)> {
+    let von = zeilen.iter().position(|z| z.dragged() || z.drag_stopped())?;
+    let maus = ui.ctx().pointer_interact_pos()?;
+    let luecke = zeilen.iter().filter(|z| z.rect.center().y < maus.y).count();
+    if zeilen[von].drag_stopped() {
+        // Gleiche Stelle = nur geklickt (z. B. auf einen Knopf in der Zeile) → nichts zu tun
+        return (luecke != von && luecke != von + 1).then_some((von, luecke));
+    }
+    if ui.input(|i| i.pointer.is_decidedly_dragging()) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        let y = zeilen.get(luecke).map_or(zeilen[zeilen.len() - 1].rect.bottom(), |z| z.rect.top());
+        ui.painter().hline(zeilen[von].rect.x_range(), y, Stroke::new(2.0, t::akzent()));
+    }
+    None
+}
+
+/// Eintrag `von` in die Lücke `luecke` schieben (0 = vor dem ersten, len = hinter dem letzten)
+pub fn verschieben<T>(liste: &mut [T], von: usize, luecke: usize) {
+    if luecke > von {
+        liste[von..luecke].rotate_left(1);
+    } else {
+        liste[luecke..=von].rotate_right(1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::zahl_lesen;
+    use super::{verschieben, zahl_lesen};
 
     #[test]
     fn zahlen_lesen() {
@@ -800,5 +841,22 @@ mod tests {
         assert_eq!(zahl_lesen("150 %"), Some(150.0));
         assert_eq!(zahl_lesen("abc"), None);
         assert_eq!(zahl_lesen(""), None);
+    }
+
+    #[test]
+    fn ziehen_in_jede_luecke() {
+        let nach = |von, luecke| {
+            let mut l = ['a', 'b', 'c', 'd'];
+            verschieben(&mut l, von, luecke);
+            l.iter().collect::<String>()
+        };
+        assert_eq!(nach(0, 4), "bcda");
+        assert_eq!(nach(3, 0), "dabc");
+        assert_eq!(nach(1, 3), "acbd");
+        assert_eq!(nach(2, 1), "acbd");
+        // Lücke direkt davor/dahinter = nichts passiert
+        assert_eq!(nach(1, 1), "abcd");
+        assert_eq!(nach(1, 2), "abcd");
+        assert_eq!(nach(3, 4), "abcd");
     }
 }

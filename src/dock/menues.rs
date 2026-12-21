@@ -196,23 +196,15 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
 
     match (auswahl, treffer) {
         (n, Some((i, _, _))) if (ZULETZT..ZULETZT + zuletzt.len()).contains(&n) => {
-            mit_dock(fenster, |d| {
-                if let Some(app) = d.apps.get_mut(i) {
-                    app.huepfen = Some(Instant::now());
-                }
-                d.wecken();
-            });
+            mit_dock(fenster, |d| d.huepfen(Some(i)));
             starte_mit(&zuletzt[n - ZULETZT].to_string_lossy(), None, false);
         }
         (ALLE_SCHLIESSEN, Some(_)) => laufend::alle_schliessen(&ziel),
         (ERZWINGEN, Some((_, e, _))) => {
-            let frage: Vec<u16> = crate::sprache::trf(
+            let frage = breit(&crate::sprache::trf(
                 "„{name}“ sofort beenden? Nicht gespeicherte Änderungen gehen verloren.",
                 &[("name", &e.name)],
-            )
-            .encode_utf16()
-            .chain([0])
-            .collect();
+            ));
             if MessageBoxW(fenster, frage.as_ptr(), w!("Quiver"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES {
                 laufend::beenden_erzwingen(&ziel);
                 bald_pruefen();
@@ -222,12 +214,7 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
             starte_mit(&e.pfad, None, true);
         }
         (NEUES_FENSTER, Some((i, e, _))) => {
-            mit_dock(fenster, |d| {
-                if let Some(app) = d.apps.get_mut(i) {
-                    app.huepfen = Some(Instant::now());
-                }
-                d.wecken();
-            });
+            mit_dock(fenster, |d| d.huepfen(Some(i)));
             starte_app(&e.pfad);
         }
         (PAPIERKORB_OEFFNEN, _) => {

@@ -101,8 +101,7 @@ fn github_fragen() -> Option<String> {
 fn holen(url: &str, max: usize, fortschritt: impl Fn(f32)) -> Option<Vec<u8>> {
     let rest = url.strip_prefix("https://")?;
     let (host, pfad) = rest.split_at(rest.find('/')?);
-    let breit = |t: &str| t.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-    let (host_w, pfad_w) = (breit(host), breit(pfad));
+    let (host_w, pfad_w) = (crate::icons::breit(host), crate::icons::breit(pfad));
     let kopf: Vec<u16> = "Accept: application/vnd.github+json\r\n".encode_utf16().collect();
     unsafe {
         let sitzung = WinHttpOpen(w!("Quiver-Update"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, null(), null(), 0);
@@ -184,7 +183,13 @@ unsafe fn lesen(anfrage: *mut c_void, max: usize, gesamt: u32, fortschritt: &imp
             fortschritt((daten.len() as f32 / gesamt as f32).min(1.0));
         }
     }
-    Some(daten)
+    // Abgebrochene Übertragung: nie eine halbe EXE annehmen
+    vollstaendig(daten.len(), gesamt).then_some(daten)
+}
+
+/// `gesamt`: Größe laut Server (0 = unbekannt)
+fn vollstaendig(gelesen: usize, gesamt: u32) -> bool {
+    gesamt == 0 || gelesen == gesamt as usize
 }
 
 /// Holt "tag_name" (Version) und "html_url" (Download-Seite) aus der Antwort.
@@ -245,11 +250,9 @@ pub fn installierte_kopie_vorhanden() -> bool {
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
     };
-    let pfad: Vec<u16> =
-        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{2E1DD8B0-F4AC-49BD-B785-14E6D43295C3}_is1"
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
+    let pfad = crate::icons::breit(
+        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{2E1DD8B0-F4AC-49BD-B785-14E6D43295C3}_is1",
+    );
     [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().any(|wurzel| unsafe {
         let mut schluessel: HKEY = null_mut();
         let ok = RegOpenKeyExW(wurzel, pfad.as_ptr(), 0, KEY_READ, &mut schluessel) == 0;
@@ -375,7 +378,7 @@ pub fn alte_exe_wegraeumen() {
 /// Läuft in der NEUEN Version ("--nach-update"): altes Quiver beenden + aufräumen
 pub fn nach_update_aufraeumen() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, WM_CLOSE};
-    let klasse: Vec<u16> = crate::dock::STEUER_KLASSE.encode_utf16().chain(std::iter::once(0)).collect();
+    let klasse = crate::icons::breit(crate::dock::STEUER_KLASSE);
     unsafe {
         let steuer = FindWindowW(klasse.as_ptr(), null());
         if !steuer.is_null() {
@@ -411,6 +414,13 @@ pub fn reste_wegraeumen() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn halbe_downloads() {
+        assert!(vollstaendig(10, 10));
+        assert!(vollstaendig(10, 0)); // Größe unbekannt
+        assert!(!vollstaendig(9, 10));
+    }
 
     #[test]
     fn versionen() {

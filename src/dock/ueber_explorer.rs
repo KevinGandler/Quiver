@@ -60,7 +60,7 @@ struct Text(BSTR);
 
 impl Text {
     fn neu(s: &str) -> Self {
-        let breit: Vec<u16> = s.encode_utf16().chain(Some(0)).collect();
+        let breit = crate::icons::breit(s);
         Text(unsafe { SysAllocString(breit.as_ptr()) })
     }
 }

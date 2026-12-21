@@ -20,44 +20,21 @@ pub fn umbenennen(dock_id: u32, pfad: String) {
         return;
     };
 
-    let optionen = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(TITEL_UMBENENNEN)
-            .with_inner_size([420.0, 214.0])
-            .with_resizable(false)
-            .with_icon(b::fenster_icon())
-            .with_decorations(false)
-            .with_transparent(true)
-            .with_always_on_top(),
-        ..Default::default()
-    };
-    let _ = eframe::run_native(
-        TITEL_UMBENENNEN,
-        optionen,
-        Box::new(move |cc| {
-            t::stil_setzen(&cc.egui_ctx);
-            let mut einblenden = Weich::default();
-            einblenden.setze(0.0);
-            Ok(Box::new(UmbenennenApp {
-                dock_id,
-                pfad,
-                name: alt,
-                fokus: false,
-                einblenden,
-                datei: false,
-                fehler: None,
-            }))
-        }),
-    );
+    fenster(214.0, dock_id, pfad, alt, false);
 }
 
 /// Dialog zum Umbenennen einer Datei (Rechtsklick im Ordner-Stapel)
 pub fn datei_umbenennen(pfad: String) {
     let Some(alt) = std::path::Path::new(&pfad).file_name().map(|n| n.to_string_lossy().into_owned()) else { return };
+    fenster(234.0, 0, pfad, alt, true);
+}
+
+/// Das kleine Fenster öffnen und warten, bis es zu ist
+fn fenster(hoehe: f32, dock_id: u32, pfad: String, name: String, datei: bool) {
     let optionen = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(TITEL_UMBENENNEN)
-            .with_inner_size([420.0, 234.0])
+            .with_inner_size([420.0, hoehe])
             .with_resizable(false)
             .with_icon(b::fenster_icon())
             .with_decorations(false)
@@ -69,18 +46,10 @@ pub fn datei_umbenennen(pfad: String) {
         TITEL_UMBENENNEN,
         optionen,
         Box::new(move |cc| {
-            t::stil_setzen(&cc.egui_ctx);
+            t::stil_setzen(&cc.egui_ctx, &config::lade().allgemein.design);
             let mut einblenden = Weich::default();
             einblenden.setze(0.0);
-            Ok(Box::new(UmbenennenApp {
-                dock_id: 0,
-                pfad,
-                name: alt,
-                fokus: false,
-                einblenden,
-                datei: true,
-                fehler: None,
-            }))
+            Ok(Box::new(UmbenennenApp { dock_id, pfad, name, fokus: false, einblenden, datei, fehler: None }))
         }),
     );
 }
@@ -147,8 +116,8 @@ impl eframe::App for UmbenennenApp {
         ui.multiply_opacity(ein);
 
         let rund = CornerRadius::same(t::R_FENSTER);
-        ui.painter().rect_filled(fenster, rund, t::FENSTER);
-        ui.painter().rect_stroke(fenster, rund, Stroke::new(1.0, t::LINIE), StrokeKind::Inside);
+        t::hintergrund(ui.painter(), fenster, rund, &t::aktuell());
+        ui.painter().rect_stroke(fenster, rund, Stroke::new(1.0, t::linie()), StrokeKind::Inside);
 
         // Ganzes Fenster zum Verschieben anfassbar (außer Eingabefeld/Knöpfe)
         let griff = ui.interact(fenster, egui::Id::unique("umbenennen_griff"), Sense::drag());
@@ -175,7 +144,7 @@ impl eframe::App for UmbenennenApp {
             }
             if let Some(fehler) = self.fehler {
                 ui.add_space(A2);
-                ui.label(egui::RichText::new(fehler).color(t::ROT));
+                ui.label(egui::RichText::new(fehler).color(t::rot()));
             }
             ui.add_space(A5 - A2);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

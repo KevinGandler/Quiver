@@ -11,6 +11,8 @@ pub fn ablage_betreten(fenster: HWND, gezogen: Vec<Gezogen>) -> bool {
     // Ein Icon aus einem unserer Docks darf NIE im Papierkorb landen (das wäre die echte EXE!)
     let loeschbar = !von_uns && papierkorb::loeschbar(&gezogen);
     mit_dock(fenster, |dock| {
+        // Einmal pro Ziehen auffrischen (z. B. Netzlaufwerk war beim Start noch nicht da)
+        dock.apps.iter_mut().for_each(|a| a.ist_ordner = Path::new(&a.eintrag.pfad).is_dir());
         dock.ablage = Some(Ablage { gezogen, nur_programme, loeschbar, stelle: None, oeffnen: None });
         dock.wecken();
     })
@@ -36,13 +38,12 @@ pub fn ablage_ueber(fenster: HWND, x: i32, y: i32, erlaubt: u32) -> u32 {
                 return loeschbar;
             }
             // Ordner-Icon: echte Dateien hineinlegen (verschieben/kopieren)
-            if Path::new(&app.eintrag.pfad).is_dir() {
+            if app.ist_ordner {
                 return loeschbar;
             }
             !app.eintrag.ist_trenner() && kann_dateien_oeffnen(&app.eintrag.pfad)
         });
-        let in_ordner =
-            ziel.filter(|&k| Path::new(&dock.apps[k].eintrag.pfad).is_dir()).map(|k| dock.apps[k].eintrag.pfad.clone());
+        let in_ordner = ziel.filter(|&k| dock.apps[k].ist_ordner).map(|k| dock.apps[k].eintrag.pfad.clone());
         let auf_papierkorb = ziel.is_some_and(|k| dock.apps[k].eintrag.ist_papierkorb());
         let ist_quelle = WINDOWS_ZIEHEN.with(|w| w.borrow().as_ref().is_some_and(|w| w.quelle == fenster));
         let ablage = dock.ablage.as_mut()?;
@@ -183,39 +184,13 @@ pub fn ablage_fallen(fenster: HWND, x: i32, y: i32, erlaubt: u32) -> u32 {
             app.huepfen = Some(Instant::now());
             return Some(Ablage2::Oeffnen { app: app.eintrag.pfad.clone(), dateien });
         }
-        let Some(mut stelle) = ablage.stelle else {
+        let Some(stelle) = ablage.stelle else {
             dock.wackeln = Some(Instant::now()); // voll
             return None;
         };
         // Die Lücke sofort schließen — das neue Icon ploppt genau dort auf
         dock.luecke = Feder::neu(0.0);
-        for g in ablage.gezogen {
-            if dock.apps.iter().any(|a| a.eintrag.pfad.eq_ignore_ascii_case(&g.pfad)) {
-                continue; // doppelt
-            }
-            if dock.apps.iter().filter(|a| !a.wird_entfernt).count() >= platz {
-                dock.wackeln = Some(Instant::now());
-                break;
-            }
-            let eintrag = match quell_eintrag.clone().filter(|e| e.pfad.eq_ignore_ascii_case(&g.pfad)) {
-                Some(e) => e,
-                None => {
-                    let name = g.name.unwrap_or_else(|| {
-                        Path::new(&g.pfad)
-                            .file_stem()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| g.pfad.clone())
-                    });
-                    AppEintrag { name, pfad: g.pfad, icon: None }
-                }
-            };
-            let vorlage = icons::lade_fuer(&eintrag);
-            stelle = stelle.min(dock.apps.len());
-            dock.apps.insert(stelle, DockApp::neu(eintrag, vorlage, false));
-            stelle += 1;
-        }
-        dock.skaliert_fuer = 0.0;
-        dock.neu_ordnen = true;
+        dateien_einfuegen(dock, stelle, platz, ablage.gezogen, quell_eintrag.as_ref());
         speichern(z);
         None
     })
@@ -240,6 +215,45 @@ pub fn ablage_fallen(fenster: HWND, x: i32, y: i32, erlaubt: u32) -> u32 {
         None => {}
     }
     effekt
+}
+
+/// Dateien ab `stelle` ins Dock aufnehmen: Doppelte überspringen, bei vollem Dock wackeln.
+/// `quelle`: Eintrag aus einem anderen Dock → mit Name + eigenem Icon übernehmen
+fn dateien_einfuegen(
+    dock: &mut Dock,
+    mut stelle: usize,
+    platz: usize,
+    dateien: Vec<Gezogen>,
+    quelle: Option<&AppEintrag>,
+) {
+    for g in dateien {
+        if dock.apps.iter().any(|a| a.eintrag.pfad.eq_ignore_ascii_case(&g.pfad)) {
+            continue; // doppelt
+        }
+        // Dock voll? Dann wackeln statt über den Bildschirmrand hinauszuwachsen
+        if dock.apps.iter().filter(|a| !a.wird_entfernt).count() >= platz {
+            dock.wackeln = Some(Instant::now());
+            break;
+        }
+        let eintrag = match quelle.filter(|e| e.pfad.eq_ignore_ascii_case(&g.pfad)) {
+            Some(e) => e.clone(),
+            None => {
+                let name = g.name.unwrap_or_else(|| {
+                    Path::new(&g.pfad)
+                        .file_stem()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| g.pfad.clone())
+                });
+                AppEintrag { name, pfad: g.pfad, icon: None }
+            }
+        };
+        let vorlage = icons::lade_fuer(&eintrag);
+        stelle = stelle.min(dock.apps.len());
+        dock.apps.insert(stelle, DockApp::neu(eintrag, vorlage, false));
+        stelle += 1;
+    }
+    dock.skaliert_fuer = 0.0;
+    dock.neu_ordnen = true;
 }
 
 /// Liegen beide Pfade auf demselben Laufwerk? ("C:\a" und "c:\b" → ja)
@@ -294,15 +308,10 @@ pub(super) unsafe fn dateien_abgelegt(fenster: HWND, ablage: HDROP) {
     let mut punkt = POINT { x: 0, y: 0 };
     DragQueryPoint(ablage, &mut punkt);
 
-    let anzahl = DragQueryFileW(ablage, u32::MAX, null_mut(), 0);
-    let mut pfade = Vec::new();
-    for i in 0..anzahl {
-        let laenge = DragQueryFileW(ablage, i, null_mut(), 0) as usize;
-        let mut puffer = vec![0u16; laenge + 1];
-        DragQueryFileW(ablage, i, puffer.as_mut_ptr(), puffer.len() as u32);
-        pfade.push(String::from_utf16_lossy(&puffer[..laenge]));
-    }
+    let pfade = ablage::hdrop_pfade(ablage);
     DragFinish(ablage);
+    // Ein Icon aus einem unserer Docks darf NIE im Papierkorb landen (das wäre die echte EXE!)
+    let von_uns = EIGENES_FALLEN.replace(false) || WINDOWS_ZIEHEN.with(|w| w.borrow().is_some());
 
     let ergebnis = mit_zustand(|z| {
         let i = z.docks.iter().position(|d| d.fenster == fenster)?;
@@ -317,7 +326,7 @@ pub(super) unsafe fn dateien_abgelegt(fenster: HWND, ablage: HDROP) {
             let app = &mut dock.apps[k];
             if app.eintrag.ist_papierkorb() {
                 let gezogen: Vec<Gezogen> = pfade.iter().map(|p| Gezogen { pfad: p.clone(), name: None }).collect();
-                if papierkorb::loeschbar(&gezogen) {
+                if !von_uns && papierkorb::loeschbar(&gezogen) {
                     return Some(AblageAlt::Loeschen(pfade.clone()));
                 }
                 return None;
@@ -334,25 +343,9 @@ pub(super) unsafe fn dateien_abgelegt(fenster: HWND, ablage: HDROP) {
         }
 
         let mitte_u = dock.bg.x + dock.bg.b / 2.0;
-        let mut stelle = einfuege_stelle(dock, u, mitte_u);
-        for pfad in pfade.iter() {
-            if dock.apps.iter().any(|a| a.eintrag.pfad.eq_ignore_ascii_case(pfad)) {
-                continue; // doppelt
-            }
-            // Dock voll? Dann wackeln statt über den Bildschirmrand hinauszuwachsen
-            if dock.apps.iter().filter(|a| !a.wird_entfernt).count() >= platz {
-                dock.wackeln = Some(Instant::now());
-                break;
-            }
-            let name =
-                Path::new(pfad).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| pfad.clone());
-            let eintrag = AppEintrag { name, pfad: pfad.clone(), icon: None };
-            let vorlage = icons::lade_fuer(&eintrag);
-            dock.apps.insert(stelle, DockApp::neu(eintrag, vorlage, false));
-            stelle += 1;
-        }
-        dock.skaliert_fuer = 0.0;
-        dock.neu_ordnen = true;
+        let stelle = einfuege_stelle(dock, u, mitte_u);
+        let dateien = pfade.iter().map(|p| Gezogen { pfad: p.clone(), name: None }).collect();
+        dateien_einfuegen(dock, stelle, platz, dateien, None);
         dock.wecken();
         speichern(z);
         Some(AblageAlt::Aufgenommen)

@@ -27,13 +27,7 @@ const GENEHMIGT: *const u16 = w!(r"Software\Microsoft\Windows\CurrentVersion\Exp
 
 /// Ist Quiver im Autostart eingetragen — und nicht im Task-Manager deaktiviert?
 pub fn ist_an() -> bool {
-    let Some(schluessel) = oeffnen(KEY_QUERY_VALUE) else { return false };
-    let mut groesse = 0u32;
-    let ok = unsafe { RegQueryValueExW(schluessel, NAME, null(), null_mut(), null_mut(), &mut groesse) };
-    unsafe {
-        RegCloseKey(schluessel);
-    }
-    ok == 0 && !im_taskmanager_aus()
+    eingetragen() && !im_taskmanager_aus()
 }
 
 /// Im Task-Manager unter "Autostart-Apps" deaktiviert? (Windows schreibt dann ein Byte
@@ -85,7 +79,7 @@ fn eintragen() -> bool {
         return false;
     };
     // In Anführungszeichen (falls Leerzeichen im Pfad sind)
-    let text: Vec<u16> = format!("\"{}\"", exe.display()).encode_utf16().chain(std::iter::once(0)).collect();
+    let text: Vec<u16> = crate::icons::breit(&format!("\"{}\"", exe.display()));
     let ok = unsafe {
         RegSetValueExW(schluessel, NAME, 0, REG_SZ, text.as_ptr() as *const u8, (text.len() * 2) as u32) == 0
     };

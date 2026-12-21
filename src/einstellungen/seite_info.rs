@@ -25,17 +25,18 @@ impl EinstellungsApp {
 
         // Status: Logo, Version, Stand der Prüfung, Knöpfe
         let (text, farbe) = match (&stand, &installation) {
-            (_, Some(Installation::Laeuft(p))) => {
-                (trf("Update wird installiert … {prozent} %", &[("prozent", &format!("{:.0}", p * 100.0))]), t::AKZENT)
-            }
-            (_, Some(Installation::Fehler(f))) => (trf("Update fehlgeschlagen: {fehler}", &[("fehler", f)]), t::ROT),
-            (None, _) => (tr("Noch nicht nach Updates gesucht").to_string(), t::TEXT_2),
-            (Some(update::Stand::Pruefe), _) => (tr("Suche nach Updates …").to_string(), t::TEXT_2),
-            (Some(update::Stand::Aktuell), _) => (tr("Du hast die neueste Version").to_string(), t::GRUEN),
+            (_, Some(Installation::Laeuft(p))) => (
+                trf("Update wird installiert … {prozent} %", &[("prozent", &format!("{:.0}", p * 100.0))]),
+                t::akzent(),
+            ),
+            (_, Some(Installation::Fehler(f))) => (trf("Update fehlgeschlagen: {fehler}", &[("fehler", f)]), t::rot()),
+            (None, _) => (tr("Noch nicht nach Updates gesucht").to_string(), t::text_2()),
+            (Some(update::Stand::Pruefe), _) => (tr("Suche nach Updates …").to_string(), t::text_2()),
+            (Some(update::Stand::Aktuell), _) => (tr("Du hast die neueste Version").to_string(), t::gruen()),
             (Some(update::Stand::Neu(v)), _) => {
-                (trf("Version {version} ist verfügbar", &[("version", &v.version)]), t::AKZENT)
+                (trf("Version {version} ist verfügbar", &[("version", &v.version)]), t::akzent())
             }
-            (Some(update::Stand::Fehler), _) => (tr("GitHub gerade nicht erreichbar").to_string(), t::TEXT_2),
+            (Some(update::Stand::Fehler), _) => (tr("GitHub gerade nicht erreichbar").to_string(), t::text_2()),
         };
         b::gruppe(ui, "", |g| {
             g.frei(|ui| {
@@ -51,7 +52,7 @@ impl EinstellungsApp {
                             ui.label(
                                 egui::RichText::new(format!("Quiver {}", env!("CARGO_PKG_VERSION")))
                                     .font(t::fett(17.0))
-                                    .color(t::TEXT),
+                                    .color(t::text()),
                             );
                             ui.add(egui::Label::new(egui::RichText::new(&text).size(t::S_HINWEIS).color(farbe)).wrap());
                         });
@@ -87,10 +88,10 @@ impl EinstellungsApp {
                 // Fortschrittsbalken beim Installieren
                 if let Some(Installation::Laeuft(p)) = installation {
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::hover());
-                    ui.painter().rect_filled(rect, CornerRadius::same(2), t::STEUER);
+                    ui.painter().rect_filled(rect, CornerRadius::same(2), t::steuer());
                     let voll =
                         Rect::from_min_size(rect.min, Vec2::new(rect.width() * p.clamp(0.0, 1.0), rect.height()));
-                    ui.painter().rect_filled(voll, CornerRadius::same(2), t::AKZENT);
+                    t::verlauf(ui.painter(), voll, 2, 1.0);
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                 }
             });
@@ -114,9 +115,8 @@ impl EinstellungsApp {
             g.frei(|ui| {
                 b::hinweis(
                     ui,
-                    "Ein schnelles, schlankes Dock für Windows — geschrieben in Rust. Im Leerlauf 0 % CPU; \
-                     dieses Fenster belegt nur Speicher, solange es offen ist.",
-                    t::TEXT_2,
+                    tr("Ein schnelles, schlankes Dock für Windows — geschrieben in Rust. Im Leerlauf 0 % CPU; dieses Fenster belegt nur Speicher, solange es offen ist."),
+                    t::text_2(),
                 );
             });
             g.zeile(tr("Quellcode & Downloads"), "github.com/KevinGandler/quiver", 150.0, |ui| {

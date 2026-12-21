@@ -1,5 +1,5 @@
 // einstellungen/seite_apps.rs — Reiter "Apps": alle Icons eines Docks als Liste.
-// Sortieren (↑ ↓), Umbenennen (Name anklicken), eigenes Icon (Icon anklicken), Entfernen
+// Sortieren (Zeile ziehen oder ↑ ↓), Umbenennen (Name anklicken), eigenes Icon (Icon anklicken), Entfernen
 // (mit Rückgängig), Papierkorb an/aus — und "App hinzufügen …" mit allen Apps aus dem Startmenü.
 //
 // Die Startmenü-Liste wird erst beim ersten Öffnen geladen, im Hintergrund (dauert ~1 s).
@@ -8,7 +8,7 @@
 use super::bausteine::{self as b, Art, Weich};
 use super::symbole;
 use super::thema::{self as t, A1, A2, A3, A4, A5};
-use super::{system, EinstellungsApp};
+use super::{datei_stamm, system, EinstellungsApp};
 use crate::ablage::{self, Gezogen};
 use crate::config::AppEintrag;
 use crate::icons::{self, Icon};
@@ -30,10 +30,10 @@ const AUSWAHL_ZEILE: f32 = 40.0;
 #[derive(Default)]
 pub(super) struct Apps {
     bilder: HashMap<(String, Option<String>), Option<egui::TextureHandle>>, // Icons der Dock-Apps
-    entfernt: Option<(u32, usize, AppEintrag)>, // zuletzt entfernt (Dock, Stelle, Eintrag) → "Rückgängig"
-    auswahl: Option<Auswahl>,                   // Startmenü-Auswahl offen?
-    startmenue: Arc<Mutex<Startmenue>>,         // wird im Hintergrund gefüllt
-    geladen: bool,                              // Laden schon angestoßen?
+    pub(super) entfernt: Option<(u32, usize, AppEintrag)>, // zuletzt entfernt (Dock, Stelle, Eintrag) → "Rückgängig"
+    auswahl: Option<Auswahl>,                              // Startmenü-Auswahl offen?
+    startmenue: Arc<Mutex<Startmenue>>,                    // wird im Hintergrund gefüllt
+    geladen: bool,                                         // Laden schon angestoßen?
 }
 
 /// Ergebnis des Hintergrund-Ladens
@@ -58,6 +58,7 @@ struct Auswahl {
 enum Tun {
     Hoch(usize),
     Runter(usize),
+    Ziehen(usize, usize), // Zeile → Lücke (0 = ganz oben)
     Weg(usize),
     Icon(usize),
     IconZurueck(usize),
@@ -116,7 +117,7 @@ fn icon_malen(p: &egui::Painter, rect: Rect, textur: Option<&egui::TextureHandle
             p.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
         None => {
-            p.rect_filled(rect.shrink(2.0), CornerRadius::same(t::R_KLEIN), t::STEUER);
+            p.rect_filled(rect.shrink(2.0), CornerRadius::same(t::R_KLEIN), t::steuer());
         }
     }
 }
@@ -129,11 +130,7 @@ impl EinstellungsApp {
         let jetzt = ui.input(|i| i.time);
         let i = self.index();
         let id = self.config.docks[i].id;
-        let umfeld = lage::umfeld_aus_config(&self.config, i);
-        let max = {
-            let d = &self.config.docks[i];
-            lage::max_icons(d.kante, &d.einstellungen, &umfeld)
-        };
+        let max = self.max_icons(i);
 
         // Icons vorab holen (geht schnell — kommen aus dem Icon-Zwischenspeicher)
         let liste: Vec<AppEintrag> = self.config.docks[i].apps.clone();
@@ -141,6 +138,7 @@ impl EinstellungsApp {
 
         let mut tun: Option<Tun> = None;
         let anzahl = liste.len();
+        let mut zeilen: Vec<egui::Response> = Vec::with_capacity(anzahl);
         let apps = &mut self.config.docks[i].apps;
         b::gruppe(ui, tr("Apps in diesem Dock"), |g| {
             if anzahl == 0 {
@@ -148,25 +146,36 @@ impl EinstellungsApp {
                     b::hinweis(
                         ui,
                         tr("Noch leer. Füge unten Apps hinzu — oder zieh sie einfach aufs Dock."),
-                        t::TEXT_2,
+                        t::text_2(),
                     );
                 });
             }
             for (k, eintrag) in apps.iter_mut().enumerate() {
                 let textur = texturen.get(k).cloned().flatten();
                 g.eigene(|ui| {
-                    if let Some(neu) = app_zeile(ui, eintrag, k, anzahl, textur.as_ref(), id) {
+                    if let Some(neu) = app_zeile(ui, eintrag, k, anzahl, textur.as_ref(), id, &mut zeilen) {
                         tun = Some(neu);
                     }
                 });
             }
         });
 
+        if let Some((von, luecke)) = b::umsortieren(ui, &zeilen) {
+            tun = Some(Tun::Ziehen(von, luecke));
+        }
+        // Beim Ziehen am Rand scrollt die Seite mit
+        if zeilen.iter().any(|z| z.dragged()) && ui.input(|i| i.pointer.is_decidedly_dragging()) {
+            if let Some(maus) = ctx.pointer_interact_pos() {
+                ui.scroll_to_rect(Rect::from_center_size(maus, Vec2::splat(ZEILE)), None);
+            }
+        }
+
         // Ausführen, was angeklickt wurde
         let apps = &mut self.config.docks[i].apps;
         match tun {
             Some(Tun::Hoch(k)) if k > 0 => apps.swap(k, k - 1),
             Some(Tun::Runter(k)) if k + 1 < apps.len() => apps.swap(k, k + 1),
+            Some(Tun::Ziehen(von, luecke)) => b::verschieben(apps, von, luecke),
             Some(Tun::Weg(k)) if k < apps.len() => {
                 let e = apps.remove(k);
                 self.apps.entfernt = Some((id, k, e));
@@ -193,7 +202,7 @@ impl EinstellungsApp {
                 let text = if e.ist_trenner() {
                     tr("Trennlinie entfernt").to_string()
                 } else {
-                    format!("\u{201E}{}\u{201C} entfernt", e.name)
+                    trf("„{name}“ entfernt", &[("name", &e.name)])
                 };
                 let mut zurueck = false;
                 b::zeile(ui, &text, "", 120.0, |ui| {
@@ -228,7 +237,7 @@ impl EinstellungsApp {
                     "Belegt: {anzahl} von höchstens {max} Icons auf diesem Bildschirm",
                     &[("anzahl", &belegt), ("max", &max)],
                 ),
-                t::TEXT_3,
+                t::text_3(),
             );
             ui.add_space(A5);
         }
@@ -237,7 +246,7 @@ impl EinstellungsApp {
         }
         if datei {
             if let Some(pfad) = system::waehlen(false) {
-                let name = Path::new(&pfad).file_stem().map_or_else(|| pfad.clone(), |n| n.to_string_lossy().into());
+                let name = datei_stamm(&pfad);
                 self.app_hinzufuegen(jetzt, AppEintrag { name, pfad, icon: None });
             }
         }
@@ -258,12 +267,18 @@ impl EinstellungsApp {
         }
     }
 
+    /// So viele Icons passen in Dock `i` auf seinem Bildschirm
+    pub(super) fn max_icons(&self, i: usize) -> usize {
+        let umfeld = lage::umfeld_aus_config(&self.config, i);
+        let d = &self.config.docks[i];
+        lage::max_icons(d.kante, &d.einstellungen, &umfeld)
+    }
+
     /// Eine App ans Ende des gewählten Docks hängen — wenn sie nicht schon drin ist und Platz ist
     pub(super) fn app_hinzufuegen(&mut self, jetzt: f64, eintrag: AppEintrag) -> bool {
         let i = self.index();
-        let umfeld = lage::umfeld_aus_config(&self.config, i);
+        let max = self.max_icons(i);
         let d = &self.config.docks[i];
-        let max = lage::max_icons(d.kante, &d.einstellungen, &umfeld);
         if !eintrag.ist_trenner() && d.apps.iter().any(|a| a.pfad.eq_ignore_ascii_case(&eintrag.pfad)) {
             self.warnen(jetzt, &trf("„{name}“ ist schon in diesem Dock", &[("name", &eintrag.name)]));
             return false;
@@ -331,17 +346,16 @@ impl EinstellungsApp {
 
     /// Die Auswahl als Fenster über allem (wird am Ende jedes Bildes gemalt)
     pub(super) fn auswahl_zeigen(&mut self, ui: &mut egui::Ui, fenster: Rect) {
+        if self.apps.auswahl.is_none() {
+            return; // zu → nichts vorbereiten
+        }
         let ctx = ui.ctx().clone();
         let jetzt = ui.input(|i| i.time);
         let i = self.index();
         let dock_name = self.config.docks[i].name.clone();
         let im_dock: Vec<String> = self.config.docks[i].apps.iter().map(|a| a.pfad.to_lowercase()).collect();
         // Kein Platz mehr? (Meldungen würden unter dem abgedunkelten Hintergrund verschwinden → hier zeigen)
-        let voll = {
-            let umfeld = lage::umfeld_aus_config(&self.config, i);
-            let d = &self.config.docks[i];
-            d.apps.len() >= lage::max_icons(d.kante, &d.einstellungen, &umfeld)
-        };
+        let voll = self.config.docks[i].apps.len() >= self.max_icons(i);
         let startmenue = self.apps.startmenue.clone();
         let Some(auswahl) = self.apps.auswahl.as_mut() else { return };
         let mut im_dock = im_dock;
@@ -384,8 +398,8 @@ impl EinstellungsApp {
                     color: Color32::from_black_alpha(120),
                 };
                 p.add(schatten.as_shape(kasten, CornerRadius::same(t::R_GROSS)));
-                p.rect_filled(kasten, CornerRadius::same(t::R_GROSS), t::FLAECHE);
-                p.rect_stroke(kasten, CornerRadius::same(t::R_GROSS), Stroke::new(1.0, t::LINIE), StrokeKind::Inside);
+                p.rect_filled(kasten, CornerRadius::same(t::R_GROSS), t::flaeche());
+                p.rect_stroke(kasten, CornerRadius::same(t::R_GROSS), Stroke::new(1.0, t::linie()), StrokeKind::Inside);
 
                 let innen = kasten.shrink(A4 + A1);
                 let mut ui = ui
@@ -399,7 +413,7 @@ impl EinstellungsApp {
                     egui::Align2::LEFT_CENTER,
                     tr("App hinzufügen"),
                     t::fett(17.0),
-                    t::TEXT,
+                    t::text(),
                 );
                 let zu = Rect::from_center_size(Pos2::new(kopf.right() - 14.0, kopf.center().y), Vec2::splat(28.0));
                 let mut knopf_ui = ui.new_child(egui::UiBuilder::new().max_rect(zu));
@@ -413,7 +427,7 @@ impl EinstellungsApp {
                 b::hinweis(
                     &mut ui,
                     &trf("Alle Apps aus dem Startmenü — ein Klick legt sie ins Dock „{ziel}“", &[("ziel", &ziel)]),
-                    t::TEXT_2,
+                    t::text_2(),
                 );
                 ui.add_space(A1);
 
@@ -429,7 +443,7 @@ impl EinstellungsApp {
                         egui::Align2::LEFT_CENTER,
                         tr("Suchen …"),
                         t::normal(14.0),
-                        t::TEXT_3,
+                        t::text_3(),
                     );
                 }
                 ui.add_space(A1);
@@ -439,8 +453,8 @@ impl EinstellungsApp {
                 let liste_h = (ui.available_height() - unten - A2).max(80.0);
                 let Some(apps) = auswahl.apps.as_ref() else {
                     ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().size(16.0).color(t::TEXT_2));
-                        ui.label(egui::RichText::new(tr("Lade Apps aus dem Startmenü …")).color(t::TEXT_2));
+                        ui.add(egui::Spinner::new().size(16.0).color(t::text_2()));
+                        ui.label(egui::RichText::new(tr("Lade Apps aus dem Startmenü …")).color(t::text_2()));
                     });
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                     return;
@@ -468,7 +482,7 @@ impl EinstellungsApp {
                 let mut liste_ui = ui.new_child(egui::UiBuilder::new().max_rect(liste_r));
                 liste_ui.spacing_mut().item_spacing.y = 0.0;
                 if treffer.is_empty() {
-                    b::hinweis(&mut liste_ui, tr("Nichts gefunden."), t::TEXT_2);
+                    b::hinweis(&mut liste_ui, tr("Nichts gefunden."), t::text_2());
                 }
                 egui::ScrollArea::vertical().auto_shrink(false).id_salt("auswahl_liste").show_rows(
                     &mut liste_ui,
@@ -497,7 +511,7 @@ impl EinstellungsApp {
                             p.rect_filled(
                                 rect.shrink2(Vec2::new(0.0, 1.0)),
                                 CornerRadius::same(t::R_MITTEL),
-                                t::deckkraft(t::FLAECHE_HOVER, h),
+                                t::deckkraft(t::flaeche_hover(), h),
                             );
                             let icon = Rect::from_center_size(
                                 Pos2::new(rect.left() + 20.0, rect.center().y),
@@ -510,21 +524,21 @@ impl EinstellungsApp {
                                 p,
                                 &name,
                                 t::normal(14.0),
-                                if schon { t::TEXT_2 } else { t::TEXT },
+                                if schon { t::text_2() } else { t::text() },
                                 breite - 44.0 - rechts_b,
                             );
-                            p.galley(Pos2::new(rect.left() + 44.0, rect.center().y - g.size().y / 2.0), g, t::TEXT);
+                            p.galley(Pos2::new(rect.left() + 44.0, rect.center().y - g.size().y / 2.0), g, t::text());
                             let rechts = Pos2::new(rect.right() - A3, rect.center().y);
                             if schon {
-                                p.text(rechts, egui::Align2::RIGHT_CENTER, tr("Im Dock"), t::normal(12.5), t::TEXT_3);
-                                symbole::haken(p, rechts - Vec2::new(58.0, 0.0), t::GRUEN, 1.6);
+                                p.text(rechts, egui::Align2::RIGHT_CENTER, tr("Im Dock"), t::normal(12.5), t::text_3());
+                                symbole::haken(p, rechts - Vec2::new(58.0, 0.0), t::gruen(), 1.6);
                             } else if h > 0.01 {
                                 p.text(
                                     rechts,
                                     egui::Align2::RIGHT_CENTER,
                                     tr("+ Hinzufügen"),
                                     t::normal(12.5),
-                                    t::deckkraft(t::AKZENT, h),
+                                    t::deckkraft(t::akzent(), h),
                                 );
                             }
                             if geht && a.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -538,13 +552,13 @@ impl EinstellungsApp {
                 ui.add_space(A2);
                 let (fuss, _) = ui.allocate_exact_size(Vec2::new(innen.width(), unten), Sense::hover());
                 let (zahl, farbe) = if voll {
-                    (tr("Dock ist voll — kein Platz mehr auf diesem Bildschirm").to_string(), t::GELB)
+                    (tr("Dock ist voll — kein Platz mehr auf diesem Bildschirm").to_string(), t::gelb())
                 } else if suchwort.is_empty() {
-                    (trf("{anzahl} Apps", &[("anzahl", &apps.len())]), t::TEXT_3)
+                    (trf("{anzahl} Apps", &[("anzahl", &apps.len())]), t::text_3())
                 } else {
                     (
                         trf("{treffer} von {anzahl} Apps", &[("treffer", &treffer.len()), ("anzahl", &apps.len())]),
-                        t::TEXT_3,
+                        t::text_3(),
                     )
                 };
                 ui.painter().text(fuss.left_center(), egui::Align2::LEFT_CENTER, zahl, t::normal(12.5), farbe);
@@ -558,9 +572,7 @@ impl EinstellungsApp {
         );
 
         if let Some(app) = gewaehlt {
-            let name = app.name.unwrap_or_else(|| {
-                Path::new(&app.pfad).file_stem().map_or_else(|| app.pfad.clone(), |n| n.to_string_lossy().into())
-            });
+            let name = app.name.unwrap_or_else(|| datei_stamm(&app.pfad));
             self.app_hinzufuegen(jetzt, AppEintrag { name, pfad: app.pfad, icon: None });
         }
         if schliessen {
@@ -577,9 +589,14 @@ fn app_zeile(
     anzahl: usize,
     textur: Option<&egui::TextureHandle>,
     dock_id: u32,
+    zeilen: &mut Vec<egui::Response>,
 ) -> Option<Tun> {
     let breite = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(breite, ZEILE), Sense::hover());
+    let (rect, zeile) = ui.allocate_exact_size(Vec2::new(breite, ZEILE), Sense::DRAG); // (ohne Tab-Stopp)
+    if zeile.dragged() {
+        ui.painter().rect_filled(rect, CornerRadius::same(t::R_MITTEL), t::flaeche_hover());
+    }
+    zeilen.push(zeile.on_hover_cursor(egui::CursorIcon::Grab));
     let mut tun = None;
     // Schmale Fenster: Knöpfe rücken zusammen
     let knopf = 28.0;
@@ -593,14 +610,14 @@ fn app_zeile(
     if e.ist_trenner() {
         ui.painter().line_segment(
             [icon.center_top() + Vec2::new(0.0, 4.0), icon.center_bottom() - Vec2::new(0.0, 4.0)],
-            Stroke::new(2.0, t::TEXT_3),
+            Stroke::new(2.0, t::text_3()),
         );
         ui.painter().text(
             Pos2::new(text_x, rect.center().y),
             egui::Align2::LEFT_CENTER,
             tr("Trennlinie"),
             t::normal(t::S_ZEILE),
-            t::TEXT_2,
+            t::text_2(),
         );
     } else {
         let mit_icon = !e.ist_papierkorb();
@@ -610,7 +627,11 @@ fn app_zeile(
             if mit_icon { Sense::click() } else { Sense::hover() },
         );
         let h = b::hover_anim(ui.ctx(), a.id, a.hovered() && mit_icon);
-        ui.painter().rect_filled(icon.expand(3.0), CornerRadius::same(t::R_MITTEL), t::deckkraft(t::FLAECHE_HOVER, h));
+        ui.painter().rect_filled(
+            icon.expand(3.0),
+            CornerRadius::same(t::R_MITTEL),
+            t::deckkraft(t::flaeche_hover(), h),
+        );
         icon_malen(ui.painter(), icon, textur);
         if mit_icon
             && a.on_hover_text(tr("Eigenes Icon wählen …")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
@@ -622,6 +643,7 @@ fn app_zeile(
         let feld = Rect::from_min_size(Pos2::new(text_x, rect.top() + 7.0), Vec2::new(text_b, 22.0));
         let mut n = ui
             .new_child(egui::UiBuilder::new().max_rect(feld).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        n.spacing_mut().interact_size.y = feld.height(); // sonst verdeckt es die Zeile darunter (zum Ziehen)
         let grund = n.painter().add(egui::Shape::Noop);
         let antwort = n.add(
             egui::TextEdit::singleline(&mut e.name)
@@ -633,10 +655,10 @@ fn app_zeile(
                 .id(egui::Id::unique(("app_name", eindeutig.clone()))),
         );
         let h = b::hover_anim(ui.ctx(), antwort.id.with("h"), antwort.hovered() || antwort.has_focus());
-        let farbe = if antwort.has_focus() { t::FELD } else { t::deckkraft(t::FLAECHE_HOVER, h) };
+        let farbe = if antwort.has_focus() { t::feld() } else { t::deckkraft(t::flaeche_hover(), h) };
         // Hintergrund genau eine Textzeile hoch (das Feld selbst ist höher und würde sonst die
         // Zeile darunter verdecken)
-        let zeile_h = ui.painter().layout_no_wrap("Ag".into(), t::normal(t::S_ZEILE), t::TEXT).size().y;
+        let zeile_h = ui.painter().layout_no_wrap("Ag".into(), t::normal(t::S_ZEILE), t::text()).size().y;
         let hinter = Rect::from_min_size(
             antwort.rect.min + Vec2::new(-5.0, -1.0),
             Vec2::new(antwort.rect.width() + 10.0, zeile_h + 4.0),
@@ -646,7 +668,7 @@ fn app_zeile(
             n.painter().rect_stroke(
                 hinter,
                 CornerRadius::same(t::R_KLEIN),
-                Stroke::new(1.0, t::AKZENT),
+                Stroke::new(1.0, t::akzent()),
                 StrokeKind::Inside,
             );
         }
@@ -657,18 +679,18 @@ fn app_zeile(
         let mut platz = text_b;
         if e.icon.is_some() {
             let zurueck = tr("Standard-Icon");
-            let b_zurueck = ui.painter().layout_no_wrap(zurueck.into(), t::normal(12.0), t::AKZENT).size().x;
+            let b_zurueck = ui.painter().layout_no_wrap(zurueck.into(), t::normal(12.0), t::akzent()).size().x;
             platz -= b_zurueck + A3;
             let r = Rect::from_min_size(Pos2::new(text_x + platz + A3, y - 8.0), Vec2::new(b_zurueck, 16.0));
             let a = ui.interact(r, egui::Id::unique(("icon_zurueck", eindeutig.clone())), Sense::click());
-            let farbe = if a.hovered() { t::mische(t::AKZENT, Color32::WHITE, 0.3) } else { t::AKZENT };
+            let farbe = if a.hovered() { t::mische(t::akzent(), t::text(), 0.3) } else { t::akzent() };
             ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, zurueck, t::normal(12.0), farbe);
             if a.on_hover_text(tr("Eigenes Icon entfernen")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 tun = Some(Tun::IconZurueck(k));
             }
         }
-        let g = gekuerzt(ui.painter(), &herkunft(e), t::normal(12.0), t::TEXT_3, platz);
-        ui.painter().galley(Pos2::new(text_x, y - g.size().y / 2.0), g, t::TEXT_3);
+        let g = gekuerzt(ui.painter(), &herkunft(e), t::normal(12.0), t::text_3(), platz);
+        ui.painter().galley(Pos2::new(text_x, y - g.size().y / 2.0), g, t::text_3());
     }
 
     // Rechts: ↑ ↓ entfernen

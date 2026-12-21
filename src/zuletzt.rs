@@ -64,7 +64,7 @@ fn endung(lnk: &str) -> Option<String> {
 /// Mit welcher EXE öffnet Windows diesen Dateityp?
 fn standardprogramm(endung: &str) -> Option<String> {
     use windows_sys::Win32::UI::Shell::{AssocQueryStringW, ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_EXECUTABLE};
-    let endung_w: Vec<u16> = endung.encode_utf16().chain(std::iter::once(0)).collect();
+    let endung_w: Vec<u16> = crate::icons::breit(endung);
     let mut puffer = [0u16; 520];
     let mut laenge = puffer.len() as u32;
     let ok = unsafe {

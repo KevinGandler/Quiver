@@ -134,3 +134,21 @@ pub fn lupe(p: &Painter, mitte: Pos2, farbe: Color32) {
     p.circle_stroke(mitte + Vec2::new(-1.5, -1.5), 4.5, s);
     p.line_segment([mitte + Vec2::new(1.8, 1.8), mitte + Vec2::new(5.0, 5.0)], s);
 }
+
+/// Halb gefüllter Kreis (Design)
+pub fn design(p: &Painter, mitte: Pos2, farbe: Color32) {
+    p.circle_stroke(mitte, 7.0, Stroke::new(1.4, farbe));
+    let bogen = (0..=16).map(|i| {
+        let w = std::f32::consts::PI * (i as f32 / 16.0 - 0.5);
+        mitte + 4.6 * Vec2::new(w.cos(), w.sin())
+    });
+    p.add(eframe::egui::Shape::convex_polygon(bogen.collect(), farbe, Stroke::NONE));
+}
+
+/// Vier Kästchen (Widgets)
+pub fn widgets(p: &Painter, mitte: Pos2, farbe: Color32) {
+    for (x, y) in [(-4.0, -4.0), (4.0, -4.0), (-4.0, 4.0), (4.0, 4.0)] {
+        let r = Rect::from_center_size(mitte + Vec2::new(x, y), Vec2::splat(6.4));
+        p.rect_stroke(r, 2.0, Stroke::new(1.4, farbe), StrokeKind::Inside);
+    }
+}

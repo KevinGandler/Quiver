@@ -85,19 +85,15 @@ pub fn laufende_programme() -> Vec<(HWND, String)> {
     hauptfenster()
 }
 
-/// Wie viele Fenster hat die App mit diesem Ziel offen? (0 = keins)
-pub fn fenster_zahl(ziel: &Ziel, programme: &[(HWND, String)]) -> usize {
-    match ziel {
-        // Steam-Spiele erkennen wir nur am Spielstatus, nicht an Fenstern
-        Ziel::Steam(nummer) => steam_laeuft(*nummer) as usize,
-        _ => passende_fenster(ziel, programme).len(),
+/// (Wie viele Fenster hat die App offen? Sind alle minimiert?) — keine Fenster = (0, nein)
+pub fn fenster_stand(ziel: &Ziel, programme: &[(HWND, String)]) -> (usize, bool) {
+    // Steam-Spiele erkennen wir nur am Spielstatus, nicht an Fenstern
+    if let Ziel::Steam(nummer) = ziel {
+        return (steam_laeuft(*nummer) as usize, false);
     }
-}
-
-/// Sind alle Fenster der App minimiert? (keine Fenster = nein)
-pub fn alle_minimiert(ziel: &Ziel, programme: &[(HWND, String)]) -> bool {
     let fenster = passende_fenster(ziel, programme);
-    !fenster.is_empty() && fenster.iter().all(|&f| unsafe { IsIconic(f) } != 0)
+    let minimiert = !fenster.is_empty() && fenster.iter().all(|&f| unsafe { IsIconic(f) } != 0);
+    (fenster.len(), minimiert)
 }
 
 /// Die Fenster aus `liste`, die zur App gehören.
@@ -219,8 +215,9 @@ fn gehoert_zu(ziel: &Ziel, programm: &str) -> bool {
 }
 
 /// Gehört dieses Fenster zur App mit diesem Ziel?
-pub fn fenster_gehoert_zu(ziel: &Ziel, fenster: HWND) -> bool {
-    passende_fenster(ziel, &hauptfenster()).contains(&fenster)
+/// `programme`: von `laufende_programme`
+pub fn fenster_gehoert_zu(ziel: &Ziel, fenster: HWND, programme: &[(HWND, String)]) -> bool {
+    passende_fenster(ziel, programme).contains(&fenster)
 }
 
 /// Die Hauptfenster einer App — das vorderste zuerst (so liefert Windows sie)
@@ -312,8 +309,7 @@ fn steam_laeuft(nummer: u64) -> bool {
 /// Eine Zahl (DWORD) aus HKEY_CURRENT_USER lesen
 fn registry_zahl(schluessel: &str, wert: &str) -> Option<u32> {
     use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
-    let breit = |t: &str| t.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-    let (s, w) = (breit(schluessel), breit(wert));
+    let (s, w) = (crate::icons::breit(schluessel), crate::icons::breit(wert));
     let mut zahl: u32 = 0;
     let mut groesse: u32 = 4;
     let ok = unsafe {
@@ -444,7 +440,7 @@ pub(crate) fn verknuepfung_aufloesen(pfad: &str) -> Option<String> {
             let load: Load = std::mem::transmute(*datei_tabelle.add(5));
             let datei_release: Release = std::mem::transmute(*datei_tabelle.add(2));
 
-            let pfad_w: Vec<u16> = pfad.encode_utf16().chain(std::iter::once(0)).collect();
+            let pfad_w: Vec<u16> = crate::icons::breit(pfad);
             if load(datei, pfad_w.as_ptr(), 0) >= 0 {
                 let mut puffer = [0u16; 1024];
                 // WIN32_FIND_DATAW ist 592 Bytes groß — wir brauchen sie nicht, geben aber Platz
@@ -510,7 +506,7 @@ mod tests {
         let pfad = r"c:\program files\windowsapps\microsoft.windowscalculator_11.2405.2.0_x64__8wekyb3d8bbwe\calculatorapp.exe";
         assert!(gehoert_zu(&ziel, pfad));
         assert!(!gehoert_zu(&ziel, r"c:\windows\explorer.exe"));
-        assert_eq!(fenster_zahl(&ziel, &[(null_mut(), pfad.to_string()), (null_mut(), pfad.to_string())]), 2);
+        assert_eq!(fenster_stand(&ziel, &[(null_mut(), pfad.to_string()), (null_mut(), pfad.to_string())]).0, 2);
     }
 
     #[test]
@@ -520,8 +516,8 @@ mod tests {
         // ein Eintrag pro Fenster
         let liste = [r"c:\a.exe", r"c:\windows\explorer.exe", r"c:\windows\explorer.exe", r"c:\z.exe"]
             .map(|p| (null_mut(), p.to_string()));
-        assert_eq!(fenster_zahl(&ziel, &liste), 2);
-        assert_eq!(fenster_zahl(&ziel_von(r"C:\b.exe"), &liste), 0);
+        assert_eq!(fenster_stand(&ziel, &liste).0, 2);
+        assert_eq!(fenster_stand(&ziel_von(r"C:\b.exe"), &liste).0, 0);
         assert!(fenster_von(&Ziel::Unbekannt).is_empty());
     }
 }

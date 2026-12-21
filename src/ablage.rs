@@ -207,6 +207,19 @@ unsafe fn freigeben(medium: Medium) {
     }
 }
 
+/// Die Dateipfade aus einer HDROP-Liste
+pub unsafe fn hdrop_pfade(ablage: HDROP) -> Vec<String> {
+    let anzahl = DragQueryFileW(ablage, u32::MAX, null_mut(), 0);
+    (0..anzahl)
+        .map(|i| {
+            let laenge = DragQueryFileW(ablage, i, null_mut(), 0) as usize;
+            let mut puffer = vec![0u16; laenge + 1];
+            DragQueryFileW(ablage, i, puffer.as_mut_ptr(), puffer.len() as u32);
+            String::from_utf16_lossy(&puffer[..laenge])
+        })
+        .collect()
+}
+
 /// Liest aus, was gezogen wird: echte Dateien, oder Shell-Einträge (z. B. aus dem Startmenü)
 unsafe fn auslesen(daten: *mut c_void) -> Vec<Gezogen> {
     if daten.is_null() {
@@ -215,13 +228,8 @@ unsafe fn auslesen(daten: *mut c_void) -> Vec<Gezogen> {
     // 1) Echte Dateien (aus dem Explorer, vom Desktop ...)
     if let Some(medium) = hole(daten, 15 /* CF_HDROP */) {
         let ablage = medium.handle as HDROP;
-        let anzahl = DragQueryFileW(ablage, u32::MAX, null_mut(), 0);
         let mut liste = Vec::new();
-        for i in 0..anzahl {
-            let laenge = DragQueryFileW(ablage, i, null_mut(), 0) as usize;
-            let mut puffer = vec![0u16; laenge + 1];
-            DragQueryFileW(ablage, i, puffer.as_mut_ptr(), puffer.len() as u32);
-            let pfad = String::from_utf16_lossy(&puffer[..laenge]);
+        for pfad in hdrop_pfade(ablage) {
             protokoll(&format!("HDROP: {pfad}"));
             // Nur echte, vorhandene Dateien zählen. Manche Quellen (Startmenü) liefern hier Unsinn.
             if Path::new(&pfad).exists() {
@@ -410,7 +418,7 @@ fn startmenue_pfad(name: &str) -> Option<String> {
 /// Windows-"bekannter Ordner" (z. B. Programme, System32) aus seiner Kennung
 fn bekannter_ordner(kennung: &str) -> Option<String> {
     unsafe {
-        let kennung_w: Vec<u16> = kennung.encode_utf16().chain(std::iter::once(0)).collect();
+        let kennung_w: Vec<u16> = crate::icons::breit(kennung);
         let mut guid: GUID = std::mem::zeroed();
         if CLSIDFromString(kennung_w.as_ptr(), &mut guid) < 0 {
             return None;
@@ -460,7 +468,7 @@ pub fn ziehen_starten(fenster: HWND, pfad: &str, bild: Option<&crate::icons::Ico
 
     unsafe {
         // 1) Pfad → Shell-Adresse → Shell-Eintrag → "Datenobjekt" (das, was beim Ziehen übergeben wird)
-        let breit: Vec<u16> = pfad.encode_utf16().chain(std::iter::once(0)).collect();
+        let breit: Vec<u16> = crate::icons::breit(pfad);
         let mut adresse: *mut ITEMIDLIST = null_mut();
         if SHParseDisplayName(breit.as_ptr(), null_mut(), &mut adresse, 0, null_mut()) < 0 || adresse.is_null() {
             return ZiehErgebnis::Fehler;
@@ -574,7 +582,7 @@ unsafe fn ziehbild_setzen(daten: *mut c_void, icon: &crate::icons::Icon) {
 /// Wohin zeigt ein Startmenü-Eintrag wie "shell:AppsFolder\\Kennung"? (Pfad zur EXE, falls es eine gibt)
 pub fn startmenue_ziel(pfad: &str) -> Option<String> {
     use windows_sys::Win32::UI::Shell::SHParseDisplayName;
-    let breit: Vec<u16> = pfad.encode_utf16().chain(std::iter::once(0)).collect();
+    let breit: Vec<u16> = crate::icons::breit(pfad);
     unsafe {
         let mut adresse: *mut ITEMIDLIST = null_mut();
         if SHParseDisplayName(breit.as_ptr(), null_mut(), &mut adresse, 0, null_mut()) < 0 || adresse.is_null() {

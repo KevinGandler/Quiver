@@ -9,17 +9,13 @@
 
 use crate::dock::Stil;
 use crate::lage;
-use crate::render::{Farbe, Leinwand, Rechteck};
+use crate::render::{Bild, Farbe, Leinwand, Rechteck};
 use crate::schrift::{self, TextMaske};
 use std::cell::RefCell;
-use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use windows_sys::w;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, AC_SRC_ALPHA,
-    AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
-};
+use windows_sys::Win32::Graphics::Gdi::{GetDC, ReleaseDC, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP,
@@ -48,10 +44,7 @@ struct Menue {
     deck: f32,            // Einblenden 0..1
     ergebnis: Option<usize>,
     // Mal-Puffer
-    dc: HDC,
-    bild: HBITMAP,
-    altes: HGDIOBJ,
-    pixel: *mut u32,
+    bild: Bild,
 }
 
 thread_local! {
@@ -125,31 +118,10 @@ pub fn zeigen(stil: &Stil, eintraege: &[(usize, String)]) -> usize {
         }
 
         // Mal-Puffer
-        let mut info: BITMAPINFO = std::mem::zeroed();
-        info.bmiHeader = BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: breite,
-            biHeight: -hoehe,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB,
-            biSizeImage: 0,
-            biXPelsPerMeter: 0,
-            biYPelsPerMeter: 0,
-            biClrUsed: 0,
-            biClrImportant: 0,
-        };
-        let bildschirm = GetDC(null_mut());
-        let dc = CreateCompatibleDC(bildschirm);
-        ReleaseDC(null_mut(), bildschirm);
-        let mut zeiger: *mut c_void = null_mut();
-        let bild = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut zeiger, null_mut(), 0);
-        if bild.is_null() || zeiger.is_null() {
-            DeleteDC(dc);
+        let Some(bild) = Bild::neu(breite, hoehe) else {
             DestroyWindow(fenster);
             return 0;
-        }
-        let altes = SelectObject(dc, bild);
+        };
 
         MENUE.with(|m| {
             *m.borrow_mut() = Some(Menue {
@@ -165,10 +137,7 @@ pub fn zeigen(stil: &Stil, eintraege: &[(usize, String)]) -> usize {
                 hover: None,
                 deck: 0.0,
                 ergebnis: None,
-                dc,
                 bild,
-                altes,
-                pixel: zeiger as *mut u32,
             })
         });
         mit_menue(malen);
@@ -197,9 +166,6 @@ pub fn zeigen(stil: &Stil, eintraege: &[(usize, String)]) -> usize {
             ReleaseCapture();
             KillTimer(m.fenster, TIMER_EINBLENDEN);
             DestroyWindow(m.fenster);
-            SelectObject(m.dc, m.altes);
-            DeleteObject(m.bild);
-            DeleteDC(m.dc);
             m.ergebnis.unwrap_or(0)
         });
         ergebnis.unwrap_or(0)
@@ -209,7 +175,7 @@ pub fn zeigen(stil: &Stil, eintraege: &[(usize, String)]) -> usize {
 /// Malt das Menü (Hintergrund, Hover, Texte) und zeigt es an.
 fn malen(m: &mut Menue) {
     let s = m.s;
-    let pixel = unsafe { std::slice::from_raw_parts_mut(m.pixel, (m.breite * m.hoehe) as usize) };
+    let pixel = m.bild.pixel_mut();
     {
         let mut l = Leinwand { pixel: &mut *pixel, breite: m.breite, hoehe: m.hoehe };
         l.leeren_bis(m.breite, m.hoehe);
@@ -258,7 +224,7 @@ fn anzeigen(m: &Menue) {
             SourceConstantAlpha: (m.deck.clamp(0.0, 1.0) * 255.0) as u8,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
-        UpdateLayeredWindow(m.fenster, bildschirm, &position, &groesse, m.dc, &quelle, 0, &mischung, ULW_ALPHA);
+        UpdateLayeredWindow(m.fenster, bildschirm, &position, &groesse, m.bild.dc(), &quelle, 0, &mischung, ULW_ALPHA);
         ReleaseDC(null_mut(), bildschirm);
     }
 }

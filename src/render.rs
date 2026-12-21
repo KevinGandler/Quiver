@@ -7,6 +7,116 @@
 // bewegen — das macht Animationen butterweich statt ruckelig.
 
 use crate::icons::Icon;
+use std::ffi::c_void;
+use std::ptr::{null, null_mut};
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows_sys::Win32::UI::WindowsAndMessaging::{LoadCursorW, RegisterClassW, IDC_ARROW, WNDCLASSW, WNDPROC};
+
+/// Windows-Nachricht "Maus hat das Fenster verlassen"
+pub const WM_MOUSELEAVE: u32 = 0x02A3;
+
+/// Fensterklasse mit Pfeil-Mauszeiger anmelden
+pub fn klasse_anmelden(name: *const u16, proc: WNDPROC) {
+    unsafe {
+        let mut k: WNDCLASSW = std::mem::zeroed();
+        k.lpfnWndProc = proc;
+        k.hInstance = GetModuleHandleW(null());
+        k.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+        k.lpszClassName = name;
+        RegisterClassW(&k);
+    }
+}
+
+/// Einmal WM_MOUSELEAVE bestellen, wenn die Maus das Fenster verlässt
+pub fn maus_verlassen_melden(fenster: HWND) {
+    let mut t = TRACKMOUSEEVENT {
+        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: fenster,
+        dwHoverTime: 0,
+    };
+    unsafe {
+        TrackMouseEvent(&mut t);
+    }
+}
+
+/// Bild im Speicher zum Reinmalen (für UpdateLayeredWindow): 32 Bit, Zeile 0 oben
+pub struct Bild {
+    dc: HDC,
+    bitmap: HBITMAP,
+    altes: HGDIOBJ,
+    pixel: *mut u32,
+    pub breite: i32,
+    pub hoehe: i32,
+}
+
+impl Bild {
+    pub fn neu(breite: i32, hoehe: i32) -> Option<Bild> {
+        unsafe {
+            let bildschirm = GetDC(null_mut());
+            let dc = CreateCompatibleDC(bildschirm);
+            ReleaseDC(null_mut(), bildschirm);
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader = BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: breite,
+                biHeight: -hoehe, // negativ = Zeile 0 ist oben
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                biSizeImage: 0,
+                biXPelsPerMeter: 0,
+                biYPelsPerMeter: 0,
+                biClrUsed: 0,
+                biClrImportant: 0,
+            };
+            let mut zeiger: *mut c_void = null_mut();
+            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut zeiger, null_mut(), 0);
+            if bitmap.is_null() || zeiger.is_null() {
+                DeleteDC(dc);
+                return None;
+            }
+            let altes = SelectObject(dc, bitmap);
+            Some(Bild { dc, bitmap, altes, pixel: zeiger as *mut u32, breite, hoehe })
+        }
+    }
+
+    /// Fertig gemalte Pixel ins Bild kopieren (legt es bei anderer Größe neu an)
+    pub fn fuellen(bild: &mut Option<Bild>, breite: i32, hoehe: i32, pixel: &[u32]) {
+        if !bild.as_ref().is_some_and(|b| b.breite == breite && b.hoehe == hoehe) {
+            *bild = None;
+            *bild = Bild::neu(breite, hoehe);
+        }
+        if let Some(b) = bild {
+            b.pixel_mut()[..pixel.len()].copy_from_slice(pixel);
+        }
+    }
+
+    pub fn pixel_mut(&mut self) -> &mut [u32] {
+        // Der Speicher gehört der Bitmap und lebt genau so lange wie `self`
+        unsafe { std::slice::from_raw_parts_mut(self.pixel, (self.breite * self.hoehe) as usize) }
+    }
+
+    pub fn dc(&self) -> HDC {
+        self.dc
+    }
+}
+
+impl Drop for Bild {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.altes);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.dc);
+        }
+    }
+}
 
 /// Eine Farbe: Rot, Grün, Blau, Deckkraft — jeweils 0 bis 255.
 #[derive(Clone, Copy)]
@@ -74,9 +184,30 @@ impl Leinwand<'_> {
         let (hb, hh) = (r.b / 2.0, r.h / 2.0);
         let radius = radius.min(hb).min(hh).max(0.0);
         let (x0, y0, x1, y1) = self.bereich(&r.vergroessert(1.0));
+        // So tief im Inneren ist jeder Pixel gleich (volle Füllung, kein Rand) → nicht einzeln rechnen
+        let tief = rand_breite.max(0.0) + 0.51;
+        let voll = mische(fuellung, 1.0, rand, 0.0);
         for y in y0..y1 {
-            for x in x0..x1 {
-                let abstand = abstand_zum_rand(x as f32 + 0.5 - mx, y as f32 + 0.5 - my, hb, hh, radius);
+            let dy = (y as f32 + 0.5 - my).abs();
+            // Zeilenstück, das ganz innen liegt: von `a` bis vor `b`
+            let (mut a, mut b) = (x1, x1);
+            if dy <= hh - tief {
+                let halb = hb - if dy <= hh - radius { tief } else { radius.max(tief) };
+                let von = ((mx - halb - 0.5).ceil() as i32).max(x0);
+                let bis = ((mx + halb - 0.5).floor() as i32 + 1).min(x1);
+                if von < bis {
+                    (a, b) = (von, bis);
+                    let start = (y * self.breite) as usize;
+                    let zeile = &mut self.pixel[start + a as usize..start + b as usize];
+                    if voll >> 24 == 255 {
+                        zeile.fill(voll);
+                    } else {
+                        zeile.iter_mut().for_each(|p| *p = drueber_legen(voll, *p));
+                    }
+                }
+            }
+            for x in (x0..a).chain(b..x1) {
+                let abstand = abstand_rund(x as f32 + 0.5 - mx, y as f32 + 0.5 - my, hb, hh, radius);
                 let gesamt = (0.5 - abstand).clamp(0.0, 1.0);
                 if gesamt <= 0.0 {
                     continue;
@@ -119,14 +250,13 @@ impl Leinwand<'_> {
     }
 }
 
-/// Mathe für abgerundete Rechtecke ("Signed Distance Function").
+/// Abstand zum Rand eines abgerundeten Rechtecks (< 0 = innen), "Signed Distance Function".
 /// Musst du nicht verstehen — wichtig ist nur: Ergebnis < 0 heißt "Punkt ist innen".
-fn abstand_zum_rand(x: f32, y: f32, halb_b: f32, halb_h: f32, radius: f32) -> f32 {
-    let qx = x.abs() - (halb_b - radius);
-    let qy = y.abs() - (halb_h - radius);
-    let aussen = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
-    let innen = qx.max(qy).min(0.0);
-    aussen + innen - radius
+pub fn abstand_rund(x: f32, y: f32, hb: f32, hh: f32, radius: f32) -> f32 {
+    let radius = radius.min(hb).min(hh).max(0.0);
+    let qx = x.abs() - (hb - radius);
+    let qy = y.abs() - (hh - radius);
+    (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - radius
 }
 
 /// Mischt zwei Farben mit Anteilen zu einem fertigen (vormultiplizierten) Pixel.
@@ -142,7 +272,7 @@ fn mische(f1: Farbe, anteil1: f32, f2: Farbe, anteil2: f32) -> u32 {
 }
 
 /// Baut aus vier Werten eine Pixel-Zahl im BGRA-Format.
-fn pixel(r: f32, g: f32, b: f32, a: f32) -> u32 {
+pub fn pixel(r: f32, g: f32, b: f32, a: f32) -> u32 {
     let k = |v: f32| v.round().clamp(0.0, 255.0) as u32;
     (k(a) << 24) | (k(r) << 16) | (k(g) << 8) | k(b)
 }

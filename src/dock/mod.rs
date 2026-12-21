@@ -27,6 +27,7 @@ mod sichtbar; // Sichtbarkeit: ein-/ausblenden, Fensterebene (Desktop/oben), Vol
 mod starten; // Programme starten (auch als Admin), Speicherort öffnen, Icon-Datei wählen.
 mod ueber_explorer; // Programme vom Explorer starten lassen (damit sie nicht unter Quiver hängen).
 
+use crate::icons::breit;
 use ablegen::*;
 pub use ablegen::{ablage_betreten, ablage_fallen, ablage_ueber, ablage_verlassen};
 use ereignisse::*;
@@ -44,20 +45,18 @@ use crate::config::{self, Allgemein, AppEintrag, Config, DockConfig, Einstellung
 use crate::effekte::{self, Animationen, Verformung};
 use crate::icons::{self, Icon};
 use crate::laufend::{self, Ziel};
-use crate::render::{Farbe, Leinwand, Rechteck};
+use crate::render::{maus_verlassen_melden, Bild, Farbe, Leinwand, Rechteck, WM_MOUSELEAVE};
 use crate::tipp::{self, Tipp};
 use crate::{einstellungen, lage, tray};
 use std::cell::{Cell, RefCell};
-use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::time::Instant;
 use windows_sys::w;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW, MonitorFromWindow, ReleaseDC,
-    SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
-    HBITMAP, HDC, HGDIOBJ, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
+    GetDC, GetMonitorInfoW, MonitorFromWindow, ReleaseDC, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, MONITORINFO,
+    MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
@@ -65,11 +64,10 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, ReleaseCapture, SetCapture, TrackMouseEvent, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
-    TME_LEAVE, TRACKMOUSEEVENT,
+    RegisterHotKey, ReleaseCapture, SetCapture, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
 };
 use windows_sys::Win32::UI::Shell::{
-    DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, SHAppBarMessage, ShellExecuteW, ABM_NEW, ABM_REMOVE,
+    DragAcceptFiles, DragFinish, DragQueryPoint, SHAppBarMessage, ShellExecuteW, ABM_NEW, ABM_REMOVE,
     ABN_FULLSCREENAPP, APPBARDATA, HDROP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -88,8 +86,6 @@ pub const WM_TRAY: u32 = WM_APP + 2;
 pub const WM_PLATZ: u32 = WM_APP + 4;
 /// Eigene Nachricht von Windows: "Vollbild-App gestartet/beendet" (wie bei der Taskleiste)
 const WM_APPBAR: u32 = WM_APP + 3;
-/// Windows-Nachricht "Maus hat das Fenster verlassen"
-const WM_MOUSELEAVE: u32 = 0x02A3;
 /// Timer: "Laufende Apps neu prüfen" (kurz nach einem Fenster-Ereignis)
 const TIMER_LAUFEND: usize = 7;
 /// Timer (am Dock-Fenster): "Ist die Maus noch da?" — nur bei Automatisch ausblenden
@@ -112,6 +108,8 @@ const TIMER_PAPIERKORB: usize = 15;
 const TIMER_WAHL: usize = 16;
 /// Kurz nach einem HDR-Klick: Stand der HDR-Schalter nochmal lesen
 const TIMER_HDR: usize = 17;
+/// Fenster-Vorschau steht an: einmal wecken, wenn die Wartezeit um ist
+const TIMER_VORSCHAU: usize = 18;
 /// So lange (Sekunden) muss die Maus auf einem Icon ruhen, bis das Namensschild erscheint
 const TIPP_VERZOEGERUNG: f32 = 0.35;
 
@@ -142,6 +140,7 @@ struct DockApp {
     rect: Option<Rechteck>, // wo es zuletzt gemalt wurde (Dock-Koordinaten u/w)
 
     ziel: Ziel,           // woran wir erkennen, ob die App läuft
+    ist_ordner: bool,     // gemerkt, damit nicht jede Mausbewegung die Platte fragt
     laeuft: bool,         // läuft sie gerade?
     fenster: u8,          // so viele Fenster hat sie offen (höchstens 3)
     minimiert: bool,      // alle ihre Fenster sind minimiert
@@ -175,6 +174,7 @@ impl DockApp {
             wird_entfernt: false,
             rect: None,
             ziel: laufend::ziel_von(&eintrag_pfad),
+            ist_ordner: Path::new(&eintrag_pfad).is_dir(),
             laeuft: false,
             fenster: 0,
             minimiert: false,
@@ -215,17 +215,9 @@ struct WindowsZiehen {
 }
 
 thread_local! {
+    /// Ein eigenes Icon wurde per WM_DROPFILES fallen gelassen, die Nachricht steht noch aus
+    static EIGENES_FALLEN: Cell<bool> = const { Cell::new(false) };
     static WINDOWS_ZIEHEN: RefCell<Option<WindowsZiehen>> = const { RefCell::new(None) };
-}
-
-/// Das Bild im Speicher, in das wir malen (wird wiederverwendet)
-struct Puffer {
-    dc: HDC,
-    bild: HBITMAP,
-    altes: HGDIOBJ,
-    pixel: *mut u32,
-    breite: i32,
-    hoehe: i32,
 }
 
 /// Rechnet zwischen Dock-Koordinaten (u, w) und Bildschirm-Koordinaten um (siehe lage.rs).
@@ -301,7 +293,7 @@ struct Dock {
     bg: Rechteck,                  // Dock-Hintergrund vom letzten Bild (Dock-Koordinaten)
     bg_schirm: Rechteck,           // derselbe in Bildschirm-Koordinaten (für die anderen Docks)
     fenster_pos: (i32, i32),
-    puffer: Option<Puffer>,
+    puffer: Option<Bild>, // hier malen wir rein (wird wiederverwendet)
 
     maus_verfolgt: bool,
     gedrueckt: Option<usize>,
@@ -330,6 +322,14 @@ impl Dock {
             self.laeuft = true;
             self.letztes_bild = Instant::now() - std::time::Duration::from_millis(16);
         }
+    }
+
+    /// App Nummer `i` hüpfen lassen und das Dock aufwecken
+    fn huepfen(&mut self, i: Option<usize>) {
+        if let Some(app) = i.and_then(|i| self.apps.get_mut(i)) {
+            app.huepfen = Some(Instant::now());
+        }
+        self.wecken();
     }
 
     fn config(&self, name: String) -> DockConfig {
@@ -423,10 +423,6 @@ impl Stil {
     }
 }
 
-fn breit(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 // ═══════════════════════════════════════════════════════════════
 //  Start, Config, Fenster
 // ═══════════════════════════════════════════════════════════════
@@ -499,6 +495,7 @@ pub fn starte() -> Result<(), String> {
         }
         tipp::klasse_anmelden();
         crate::player::klasse_anmelden();
+        crate::lautstaerke::klasse_anmelden();
         crate::fensterbild::klasse_anmelden();
         dunkle_menues();
 
@@ -515,7 +512,7 @@ pub fn starte() -> Result<(), String> {
         let _: HWINEVENTHOOK = SetWinEventHook(0x0003, 0x0003, null_mut(), Some(fenster_ereignis_global), 0, 0, flags);
         // Fenster minimiert / wiederhergestellt (für "Minimierte Apps abdunkeln")
         let _: HWINEVENTHOOK = SetWinEventHook(0x0016, 0x0017, null_mut(), Some(fenster_ereignis_global), 0, 0, flags);
-        laufend_aktualisieren();
+        laufend_aktualisieren(&mut None);
 
         // Update-Prüfung: bei jedem Start — kurz danach, damit der Start selbst schnell bleibt
         SetTimer(steuer, TIMER_UPDATE, 5_000, None);
@@ -761,6 +758,8 @@ fn config_neu_laden(erster_start: bool) {
         // Player an sein Dock hängen (oder aus) — nur Docks, die es noch gibt
         let player = z.allgemein.player.clone().filter(|p| z.docks.iter().any(|d| d.id == p.dock));
         crate::player::einrichten(player);
+        let laut = z.allgemein.lautstaerke.clone().filter(|p| z.docks.iter().any(|d| d.id == p.dock));
+        crate::lautstaerke::einrichten(laut, z.allgemein.animationen.namensschild);
 
         // Laufende Apps gleich neu prüfen (neue Icons sollen ihren Punkt bekommen)
         bald_pruefen();
@@ -768,7 +767,7 @@ fn config_neu_laden(erster_start: bool) {
 
         // Gelöschte Docks: Fenster schließen
         for mut dock in alte_docks {
-            puffer_freigeben(&mut dock);
+            dock.puffer = None;
             ablage::abmelden(dock.fenster);
             unsafe {
                 DestroyWindow(dock.fenster);
@@ -803,12 +802,15 @@ unsafe extern "system" fn fenster_ereignis_global(
 
 /// Ein Fenster blinkt in der Taskleiste → die passende App im Dock hüpft (zweimal, höchstens alle 30 s)
 fn aufmerksamkeit(fenster: HWND) {
+    // Die Fenster nur einmal durchgehen, nicht für jede App neu
+    let programme = laufend::laufende_programme();
     mit_zustand(|z| {
         for dock in z.docks.iter_mut().filter(|d| d.e.aufmerksam) {
             let mut geweckt = false;
             for app in dock.apps.iter_mut() {
                 let frisch = app.aufmerksam_seit.is_some_and(|t| t.elapsed().as_secs() < 30);
-                if !frisch && !app.eintrag.ist_trenner() && laufend::fenster_gehoert_zu(&app.ziel, fenster) {
+                if !frisch && !app.eintrag.ist_trenner() && laufend::fenster_gehoert_zu(&app.ziel, fenster, &programme)
+                {
                     app.huepfen = Some(Instant::now());
                     app.nochmal = 1;
                     app.aufmerksam_seit = Some(Instant::now());
@@ -823,12 +825,12 @@ fn aufmerksamkeit(fenster: HWND) {
 }
 
 /// Automatisch-HDR: Programm gestartet → HDR an, beendet → wieder aus
-fn hdr_automatik() {
+fn hdr_automatik(prozesse: &mut Option<Vec<String>>) {
     let geschaltet = mit_zustand(|z| {
         if z.allgemein.hdr_programme.is_empty() && z.hdr_automatik.leer() {
             return false;
         }
-        let prozesse = laufend::laufende_prozesse();
+        let prozesse = prozesse.get_or_insert_with(laufend::laufende_prozesse);
         let vorher = z.hdr_automatik.leer();
         z.hdr_automatik.pruefen(&z.allgemein.hdr_programme, |pfad| {
             let pfad = pfad.to_lowercase();
@@ -853,18 +855,19 @@ fn bald_pruefen() {
 }
 
 /// Prüft, welche Dock-Apps laufen, und weckt die Docks, bei denen sich etwas geändert hat.
-fn laufend_aktualisieren() {
+/// `prozesse`: wird nur gefüllt, wenn nötig — und dann auch von `hdr_automatik` benutzt
+fn laufend_aktualisieren(prozesse: &mut Option<Vec<String>>) {
     let programme = laufend::laufende_programme();
-    // Nur nötig, wenn eine App kein Fenster hat (läuft sie im Infobereich?) — einmal für alle
-    let mut prozesse: Option<Vec<String>> = None;
     mit_zustand(|z| {
         for dock in z.docks.iter_mut() {
             let mut geaendert = false;
             for app in dock.apps.iter_mut() {
-                let fenster = laufend::fenster_zahl(&app.ziel, &programme).min(3) as u8;
+                let (anzahl, minimiert) = laufend::fenster_stand(&app.ziel, &programme);
+                let fenster = anzahl.min(3) as u8;
+                // Kein Fenster → läuft sie im Infobereich? (geht nur bei einer EXE)
                 let laeuft = fenster > 0
-                    || laufend::im_hintergrund(&app.ziel, prozesse.get_or_insert_with(laufend::laufende_prozesse));
-                let minimiert = fenster > 0 && laufend::alle_minimiert(&app.ziel, &programme);
+                    || matches!(app.ziel, Ziel::Exe(_))
+                        && laufend::im_hintergrund(&app.ziel, prozesse.get_or_insert_with(laufend::laufende_prozesse));
                 if fenster != app.fenster || laeuft != app.laeuft || minimiert != app.minimiert {
                     app.fenster = fenster;
                     app.laeuft = laeuft;
@@ -923,6 +926,11 @@ fn icons_skalieren(dock: &mut Dock, g: f32) {
         }
     }
     dock.skaliert_fuer = g;
+}
+
+/// Wie weit das Dock nach innen rücken soll, damit Player/Lautstärke zwischen Dock und Rand passen
+fn karten_platz(dock: u32) -> f32 {
+    crate::player::rand_platz(dock) + crate::lautstaerke::rand_platz(dock)
 }
 
 /// Umfeld für Dock Nummer `i` (welche anderen Docks sind wo? → wie viel Platz bleibt?)
