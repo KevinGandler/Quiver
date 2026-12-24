@@ -43,7 +43,7 @@ pub(super) fn starte_app(pfad: &str) -> bool {
 // (Programme aktualisieren ihre Verknüpfungen manchmal) — die Kopie springt nur ein, wenn es fehlt.
 
 /// Wo die Kopie einer Verknüpfung liegt (nur für .lnk und .url)
-fn kopie_von(pfad: &str) -> Option<PathBuf> {
+pub(crate) fn kopie_von(pfad: &str) -> Option<PathBuf> {
     let klein = pfad.to_lowercase();
     if !(klein.ends_with(".lnk") || klein.ends_with(".url")) {
         return None;
@@ -54,6 +54,15 @@ fn kopie_von(pfad: &str) -> Option<PathBuf> {
     let name = pfad.rsplit(['\\', '/']).next().filter(|n| !n.is_empty())?;
     // Hash vorne dran: zwei gleichnamige Verknüpfungen aus verschiedenen Ordnern kommen sich nicht in die Quere
     Some(config::config_pfad().with_file_name("Verknuepfungen").join(format!("{:08x} {name}", h.finish() as u32)))
+}
+
+/// Die Verknüpfung selbst — oder unsere Sicherheitskopie, wenn das Original gelöscht ist
+pub(crate) fn original_oder_kopie(pfad: &str) -> PathBuf {
+    let original = PathBuf::from(pfad);
+    if original.exists() {
+        return original;
+    }
+    kopie_von(pfad).filter(|k| k.is_file()).unwrap_or(original)
 }
 
 /// Was beim Rausziehen aus dem Dock übergeben wird: das Original — oder, wenn das gelöscht ist,
@@ -116,6 +125,7 @@ pub(super) fn pfade_ersetzen(z: &mut Zustand, alt: &str, neu: &str) {
             app.eintrag.pfad = neu.to_string();
             app.ziel = laufend::ziel_von(neu);
             app.ist_ordner = Path::new(neu).is_dir();
+            app.geloescht = false;
             app.gross = icons::lade_fuer(&app.eintrag);
             app.normal = None;
             geaendert = true;
@@ -218,7 +228,7 @@ pub(super) fn icon_datei_waehlen(besitzer: HWND) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{kopie_von, kopien_aufraeumen, verknuepfung_sichern, zum_ziehen};
+    use super::*;
 
     #[test]
     fn kopien_eindeutig() {
@@ -259,6 +269,21 @@ mod tests {
         kopien_aufraeumen([zwei.as_str()].into_iter()); // "Eins" aus dem Dock entfernt
         assert!(!kopie_von(&eins).unwrap().exists());
         assert!(kopie_von(&zwei).unwrap().is_file());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Desktop aufgeräumt, Verknüpfung weg → der Punkt unter dem Icon muss trotzdem gehen
+    #[test]
+    fn geloeschte_verknuepfung_wird_ueber_die_kopie_erkannt() {
+        let _sperre = config::APPDATA_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("quiver_kopie_{}", std::process::id()));
+        unsafe { std::env::set_var("APPDATA", &tmp) };
+        let pfad = r"C:\weg\Spiel.url";
+        assert!(matches!(laufend::ziel_von(pfad), Ziel::Unbekannt));
+        let kopie = kopie_von(pfad).unwrap();
+        std::fs::create_dir_all(kopie.parent().unwrap()).unwrap();
+        std::fs::write(&kopie, "[InternetShortcut]\r\nURL=steam://rungameid/739630\r\n").unwrap();
+        assert!(matches!(laufend::ziel_von(pfad), Ziel::Steam(739630)));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

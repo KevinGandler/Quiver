@@ -1,6 +1,7 @@
 // einstellungen/seite_info.rs — Seite "Updates & Info": Version, Update prüfen/installieren, Über.
 
 use super::bausteine::{self as b, Art};
+use super::hinweis::punkte_zeigen;
 use super::thema::{self as t, A1, A2, A5};
 use super::{system, EinstellungsApp, Installation};
 use crate::sprache::{tr, trf};
@@ -9,6 +10,9 @@ use eframe::egui::{self, CornerRadius, Rect, Sense, Vec2};
 
 /// Hier liegt der Quellcode (und die Downloads)
 const GITHUB: &str = "https://github.com/KevinGandler/quiver";
+
+/// Hier kann man spenden (freiwillig)
+const KOFI: &str = "https://ko-fi.com/kevingandler";
 
 impl EinstellungsApp {
     pub(super) fn seite_info(&mut self, ui: &mut egui::Ui) {
@@ -111,6 +115,22 @@ impl EinstellungsApp {
             );
         });
 
+        // ── Was ist neu: die neueste Version offen, ältere zum Aufklappen ──
+        b::gruppe(ui, tr("Was ist neu"), |g| {
+            for (i, v) in crate::neuigkeiten::alle().iter().enumerate() {
+                let titel = format!("Quiver {}", v.nummer);
+                if i == 0 {
+                    g.frei_mit(&titel, |ui| {
+                        ui.label(egui::RichText::new(&titel).font(t::fett(t::S_ZEILE)).color(t::text()));
+                        punkte_zeigen(ui, v);
+                    });
+                } else {
+                    let id = egui::Id::unique(("neues", &v.nummer));
+                    g.klappzeile(id, &titel, "", |g| g.frei_mit(&titel, |ui| punkte_zeigen(ui, v)));
+                }
+            }
+        });
+
         b::gruppe(ui, tr("Über Quiver"), |g| {
             g.frei(|ui| {
                 b::hinweis(
@@ -122,6 +142,11 @@ impl EinstellungsApp {
             g.zeile(tr("Quellcode & Downloads"), "github.com/KevinGandler/quiver", 150.0, |ui| {
                 if b::knopf(ui, tr("Auf GitHub öffnen"), Art::Normal).clicked() {
                     system::webseite_oeffnen(GITHUB);
+                }
+            });
+            g.zeile(tr("Quiver unterstützen"), tr("Quiver ist gratis — eine Spende ist freiwillig"), 150.0, |ui| {
+                if b::knopf(ui, tr("Auf Ko-fi öffnen"), Art::Normal).clicked() {
+                    system::webseite_oeffnen(KOFI);
                 }
             });
         });

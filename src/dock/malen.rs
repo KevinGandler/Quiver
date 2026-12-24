@@ -136,7 +136,8 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
         } else {
             dock.am_rand_seit = None;
         }
-        let beschaeftigt = dock.ablage.is_some()
+        let beschaeftigt = dock.nummern.is_some()
+            || dock.ablage.is_some()
             || dock.ziehen.is_some()
             || dock.verschieben.is_some()
             || dock.gedrueckt.is_some()
@@ -417,6 +418,7 @@ pub(super) fn bild_malen(dock: &mut Dock, andere: &[(usize, Rechteck)], umfeld: 
     // HDR-Schalter: im Namensschild steht dazu, ob HDR gerade an oder aus ist
     let name_von = |app: &DockApp| match app.hdr_an {
         Some(an) => format!("{} · {}", app.eintrag.name, if an { tr("an") } else { tr("aus") }),
+        None if app.geloescht => format!("{} · {}", app.eintrag.name, tr("nicht gefunden")),
         None => app.eintrag.name.clone(),
     };
     match zeigen.and_then(|(k, _)| dock.apps.get(k).and_then(|app| app.rect.map(|r| (name_von(app), r)))) {
@@ -595,7 +597,10 @@ pub(super) fn zeichnen(dock: &mut Dock, achse: &Achse, g: f32, kante: f32, auslo
             male_trenner(&mut l, &lokal, r, an.trennlinie, s, &dock.e, app.da.wert.clamp(0.0, 1.0));
             continue;
         }
-        let v = app.aussehen;
+        let mut v = app.aussehen;
+        if !nummer_passt(dock.nummern.as_deref(), app) {
+            v.deck *= 0.35; // andere Nummer getippt → blasser
+        }
         let glanz = app.glanz.wert + v.glanz;
         if glanz > 0.01 {
             male_glanz(&mut l, lokal(r), stil.akzent, glanz * v.deck);
@@ -647,6 +652,16 @@ pub(super) fn zeichnen(dock: &mut Dock, achse: &Achse, g: f32, kante: f32, auslo
         }
     }
 
+    // 5) "App per Nummer starten" ist offen: Nummern über die Icons
+    if let Some(eingabe) = dock.nummern.as_deref() {
+        for app in &dock.apps {
+            let (Some(r), Some((n, text))) = (app.rect, &app.nummer) else { continue };
+            let deck = app.da.wert.clamp(0.0, 1.0) * if nummer_passt(Some(eingabe), app) { 1.0 } else { 0.35 };
+            let gewaehlt = eingabe.parse() == Ok(*n);
+            male_nummer(&mut l, lokal(r), text, &stil, gewaehlt, deck, s);
+        }
+    }
+
     // An Windows übergeben (nur der benötigte Ausschnitt des Puffers)
     unsafe {
         let bildschirm = GetDC(null_mut());
@@ -673,6 +688,28 @@ pub(super) fn zeichnen(dock: &mut Dock, achse: &Achse, g: f32, kante: f32, auslo
         ReleaseDC(null_mut(), bildschirm);
     }
     dock.fenster_pos = (fenster_x, fenster_y);
+}
+
+/// Kann die App mit der bisher getippten Zahl noch gemeint sein? (Fenster zu → immer ja)
+fn nummer_passt(eingabe: Option<&str>, app: &DockApp) -> bool {
+    match (eingabe, &app.nummer) {
+        (Some(e), Some((n, _))) => n.to_string().starts_with(e.trim_start_matches('0')),
+        _ => true,
+    }
+}
+
+/// Schild mit der Nummer, mittig auf der oberen Kante des Icons `r` (Fenster-Pixel).
+/// Es sitzt halb auf dem Icon: Bei Docks links/rechts wäre dazwischen sonst kein Platz.
+fn male_nummer(l: &mut Leinwand, r: Rechteck, text: &TextMaske, stil: &Stil, gewaehlt: bool, deck: f32, s: f32) {
+    let h = text.hoehe as f32 + 2.0 * s;
+    let b = (text.breite as f32 + 10.0 * s).max(h);
+    let schild = Rechteck { x: (r.x + (r.b - b) / 2.0).round(), y: (r.y - h * 0.45).round().max(0.0), b, h };
+    let (grund, schrift) = if gewaehlt { (stil.akzent, stil.schild) } else { (stil.schild, stil.schrift) };
+    let blass = |f: Farbe| Farbe { a: (f.a as f32 * deck) as u8, ..f };
+    l.abgerundet(schild, h / 2.0, 1.2 * s, blass(Farbe { a: 255, ..grund }), blass(stil.akzent));
+    let (x, y) = (schild.x + (b - text.breite as f32) / 2.0, schild.y + (h - text.hoehe as f32) / 2.0);
+    let schrift = [schrift.r as u32, schrift.g as u32, schrift.b as u32];
+    text.malen(l.pixel, l.breite, l.hoehe, x.round() as i32, y.round() as i32, schrift, deck);
 }
 
 /// Leeres Dock: ein "+" in der Mitte (`mitte` schon in Fenster-Pixeln)

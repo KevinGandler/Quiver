@@ -34,7 +34,8 @@ pub(super) fn sichtbarkeit_anwenden(z: &mut Zustand, ploppen: bool) {
     for (i, dock) in z.docks.iter_mut().enumerate() {
         // Vollbild nur auf DEM Bildschirm, auf dem das Dock sitzt
         let vollbild_hier = z.vollbild.as_ref().is_some_and(|n| lage::aufloesen(&schirme, &dock.bildschirm).name == *n);
-        let soll = dock.aktiv && z.alle_sichtbar && !vollbild_hier && !wartet[i];
+        // Für "App per Nummer starten" müssen auch versteckte Docks kurz her
+        let soll = dock.aktiv && !wartet[i] && (dock.nummern.is_some() || (z.alle_sichtbar && !vollbild_hier));
         if soll && !dock.zeigen {
             unsafe {
                 ShowWindow(dock.fenster, SW_SHOWNOACTIVATE);
@@ -72,7 +73,7 @@ pub(super) fn sichtbarkeit_anwenden(z: &mut Zustand, ploppen: bool) {
 ///     automatisch mit nach vorne. (So machen es auch Nexus und Rainmeter.)
 pub(super) fn ebene_setzen(dock: &Dock) {
     unsafe {
-        if dock.nur_desktop {
+        if dock.nur_desktop && dock.nummern.is_none() {
             SetWindowPos(dock.fenster, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             SetWindowLongPtrW(dock.fenster, GWLP_HWNDPARENT, desktop_fenster() as isize);
         } else {
@@ -80,6 +81,42 @@ pub(super) fn ebene_setzen(dock: &Dock) {
             SetWindowPos(dock.fenster, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
     }
+}
+
+/// Dock war kurz ganz oben (Nummern) → wieder direkt über den Desktop, also hinter alle Programme.
+/// `ebene_setzen` allein reicht dafür nicht: Es bliebe vor den offenen Fenstern liegen.
+fn hinter_alle_fenster(dock: &Dock) {
+    unsafe {
+        let davor = GetWindow(desktop_fenster(), GW_HWNDPREV);
+        let ganz_oben = GetWindowLongPtrW(davor, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0;
+        if !davor.is_null() && davor != dock.fenster && !ganz_oben {
+            let nur_ebene = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            SetWindowPos(dock.fenster, davor, 0, 0, 0, 0, nur_ebene);
+        }
+    }
+}
+
+/// "App per Nummer starten": Nummern über den Icons zeigen (`eingabe` = bisher getippt) oder
+/// wieder wegnehmen (None). Solange sie da sind, liegen alle Docks vorne — auch versteckte.
+pub fn nummern_zeigen(eingabe: Option<&str>) {
+    mit_zustand(|z| {
+        let umschalten = z.docks.iter().any(|d| d.nummern.is_some()) != eingabe.is_some();
+        for dock in z.docks.iter_mut().filter(|d| d.aktiv || d.nummern.is_some()) {
+            dock.nummern = eingabe.map(String::from);
+            if umschalten && dock.nur_desktop {
+                ebene_setzen(dock);
+                if eingabe.is_none() {
+                    hinter_alle_fenster(dock);
+                }
+            }
+            if dock.zeigen {
+                dock.wecken();
+            }
+        }
+        if umschalten {
+            sichtbarkeit_anwenden(z, false);
+        }
+    });
 }
 
 /// Das Fenster, das die Desktop-Symbole trägt. Meist "Progman" — manchmal hängen die Symbole

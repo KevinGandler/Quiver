@@ -5,6 +5,7 @@
 // Bescheid, wenn irgendwo ein Fenster auftaucht oder verschwindet. Dann prüfen wir einmal.
 
 use std::ffi::c_void;
+use std::path::Path;
 use std::ptr::null_mut;
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
@@ -62,7 +63,7 @@ pub fn ziel_von(pfad: &str) -> Ziel {
         return Ziel::Steam(nummer);
     }
     if klein.ends_with(".url") {
-        if let Ok(text) = std::fs::read_to_string(pfad) {
+        if let Ok(text) = std::fs::read_to_string(crate::dock::original_oder_kopie(pfad)) {
             let url = text.lines().find_map(|z| z.trim().strip_prefix("URL=")).unwrap_or("").to_lowercase();
             if let Some(nummer) = steam_nummer(&url) {
                 return Ziel::Steam(nummer);
@@ -70,7 +71,8 @@ pub fn ziel_von(pfad: &str) -> Ziel {
         }
     }
     if klein.ends_with(".lnk") {
-        if let Some(ziel) = verknuepfung_aufloesen(pfad) {
+        let datei = crate::dock::original_oder_kopie(pfad);
+        if let Some(ziel) = verknuepfung_aufloesen(&datei.to_string_lossy()) {
             if ziel.to_lowercase().ends_with(".exe") {
                 return Ziel::Exe(ziel.to_lowercase());
             }
@@ -189,8 +191,9 @@ fn fenster_passt(ziel: &Ziel, fenster: HWND, pfad: &str) -> bool {
     }
 }
 
-/// Dieselbe EXE — oder eine gleichnamige in einem Unterordner davon. So erkennen wir Programme,
-/// die sich in Versions-Ordner aktualisieren (Discord: …\Discord\app-1.0.9270\Discord.exe).
+/// Dieselbe EXE — oder eine gleichnamige in einem Versions-Ordner direkt darunter. So erkennen wir
+/// Programme, die sich so aktualisieren (Discord: …\Discord\app-1.0.9270\Discord.exe). Andere
+/// Unterordner zählen nicht: D:\Spiele\launcher.exe ≠ D:\Spiele\Anderes\launcher.exe.
 pub(crate) fn exe_passt(ziel: &str, programm: &str) -> bool {
     if programm == ziel {
         return true;
@@ -199,7 +202,10 @@ pub(crate) fn exe_passt(ziel: &str, programm: &str) -> bool {
     programm
         .strip_prefix(ordner)
         .and_then(|rest| rest.strip_prefix('\\'))
-        .is_some_and(|rest| rest.ends_with(&format!("\\{name}")))
+        .and_then(|rest| rest.split_once('\\'))
+        .is_some_and(|(unter, datei)| {
+            datei == name && (unter.starts_with("app-") || unter == "current" || crate::icons::ist_versioniert(unter))
+        })
 }
 
 /// Gehört ein Programm (Pfad der EXE, klein geschrieben) zu diesem Ziel?
@@ -306,6 +312,32 @@ fn steam_laeuft(nummer: u64) -> bool {
     registry_zahl(&format!(r"Software\Valve\Steam\Apps\{nummer}"), "Running") == Some(1)
 }
 
+/// Ist ein Steam-Spiel sicher nicht mehr installiert? Steam legt für jedes installierte Spiel in
+/// einer seiner Bibliotheken eine Datei "appmanifest_<Nummer>.acf" an.
+pub fn steam_deinstalliert(nummer: u64) -> bool {
+    use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
+    if nummer > u32::MAX as u64 {
+        return false; // selbst hinzugefügtes Nicht-Steam-Spiel
+    }
+    crate::update::registry_text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath")
+        .and_then(|steam| std::fs::read_to_string(format!("{steam}/steamapps/libraryfolders.vdf")).ok())
+        .is_some_and(|vdf| manifest_fehlt(&vdf, nummer))
+}
+
+/// `vdf`: Steams Liste der Bibliotheken. Ist eine gerade nicht erreichbar (Platte abgesteckt),
+/// könnte das Spiel dort liegen → gilt als vorhanden.
+fn manifest_fehlt(vdf: &str, nummer: u64) -> bool {
+    let ordner: Vec<std::path::PathBuf> = vdf
+        .lines()
+        .filter_map(|z| z.trim().strip_prefix("\"path\""))
+        .map(|z| Path::new(&z.trim().trim_matches('"').replace("\\\\", "\\")).join("steamapps"))
+        .collect();
+    !ordner.is_empty()
+        && ordner
+            .iter()
+            .all(|o| o.is_dir() && matches!(o.join(format!("appmanifest_{nummer}.acf")).try_exists(), Ok(false)))
+}
+
 /// Eine Zahl (DWORD) aus HKEY_CURRENT_USER lesen
 fn registry_zahl(schluessel: &str, wert: &str) -> Option<u32> {
     use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
@@ -406,10 +438,17 @@ unsafe fn pfad_von_prozess(pid: u32) -> Option<String> {
     (ok != 0).then(|| String::from_utf16_lossy(&puffer[..laenge as usize]).to_lowercase())
 }
 
-/// Wohin zeigt eine Verknüpfung (.lnk)? Über den Windows-Baustein "ShellLink".
-/// None, wenn die Verknüpfung Zusätze hat (dann startet die EXE etwas anderes, z. B. ein Spiel).
-/// (COM-Objekt: wir rufen seine Funktionen direkt über ihre Nummer in der Funktionstabelle auf.)
+/// Wohin zeigt eine Verknüpfung (.lnk)?
+/// None, wenn die Verknüpfung Zusätze hat (z. B. Valorant: RiotClientServices.exe
+/// --launch-product=valorant). Dann ist die EXE nur ein Starter für etwas anderes — sie zu
+/// beobachten würde das falsche Programm treffen.
 pub(crate) fn verknuepfung_aufloesen(pfad: &str) -> Option<String> {
+    verknuepfung_lesen(pfad).filter(|(_, hat_zusaetze)| !hat_zusaetze).map(|(ziel, _)| ziel)
+}
+
+/// Eine Verknüpfung (.lnk) lesen: (Ziel, hat sie Zusätze?). Über den Windows-Baustein "ShellLink".
+/// (COM-Objekt: wir rufen seine Funktionen direkt über ihre Nummer in der Funktionstabelle auf.)
+pub(crate) fn verknuepfung_lesen(pfad: &str) -> Option<(String, bool)> {
     const CLSID_SHELL_LINK: GUID = GUID::from_u128(0x00021401_0000_0000_C000_000000000046);
     const IID_ISHELL_LINK_W: GUID = GUID::from_u128(0x000214F9_0000_0000_C000_000000000046);
     const IID_IPERSIST_FILE: GUID = GUID::from_u128(0x0000010B_0000_0000_C000_000000000046);
@@ -449,14 +488,11 @@ pub(crate) fn verknuepfung_aufloesen(pfad: &str) -> Option<String> {
                     >= 0
                 {
                     let laenge = puffer.iter().position(|&z| z == 0).unwrap_or(0);
-                    // Verknüpfung MIT Zusätzen (z. B. Valorant: RiotClientServices.exe
-                    // --launch-product=valorant)? Dann ist die EXE nur ein Starter für etwas
-                    // anderes — sie zu beobachten würde das falsche Programm treffen.
                     let mut zusaetze = [0u16; 512];
                     let hat_zusaetze = get_arguments(link, zusaetze.as_mut_ptr(), zusaetze.len() as i32) >= 0
                         && zusaetze.iter().take_while(|&&z| z != 0).any(|&z| z != b' ' as u16);
-                    if laenge > 0 && !hat_zusaetze {
-                        ergebnis = Some(String::from_utf16_lossy(&puffer[..laenge]));
+                    if laenge > 0 {
+                        ergebnis = Some((String::from_utf16_lossy(&puffer[..laenge]), hat_zusaetze));
                     }
                 }
             }
@@ -487,12 +523,29 @@ mod tests {
     }
 
     #[test]
+    fn steam_spiel_deinstalliert() {
+        let tmp = std::env::temp_dir().join(format!("quiver_steam_{}", std::process::id()));
+        std::fs::create_dir_all(tmp.join("steamapps")).unwrap();
+        std::fs::write(tmp.join("steamapps/appmanifest_10.acf"), "").unwrap();
+        let vdf = format!("\"0\"\n{{\n\t\"path\"\t\t\"{}\"\n}}\n", tmp.display());
+        assert!(!manifest_fehlt(&vdf, 10));
+        assert!(manifest_fehlt(&vdf, 20));
+        // Zweite Bibliothek nicht erreichbar → unsicher → gilt als vorhanden
+        assert!(!manifest_fehlt(&format!("{vdf}\t\"path\"\t\t\"/platte/abgesteckt\"\n"), 20));
+        assert!(!manifest_fehlt("", 20));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
     fn exe_in_versions_ordner() {
         let ziel = r"c:\users\k\appdata\local\discord\discord.exe";
         assert!(exe_passt(ziel, ziel));
         assert!(exe_passt(ziel, r"c:\users\k\appdata\local\discord\app-1.0.9270\discord.exe"));
         assert!(!exe_passt(ziel, r"c:\users\k\appdata\local\discord\app-1.0.9270\update.exe"));
         assert!(!exe_passt(ziel, r"c:\users\k\appdata\local\discordptb\discord.exe"));
+        assert!(exe_passt(r"c:\x\a.exe", r"c:\x\current\a.exe"));
+        assert!(exe_passt(r"c:\x\a.exe", r"c:\x\2.10.1\a.exe"));
+        assert!(!exe_passt(r"d:\spiele\launcher.exe", r"d:\spiele\anderes\launcher.exe"));
     }
 
     #[test]

@@ -28,6 +28,11 @@ impl Zustand {
         Zustand { eigenes: d.eigenes_an, feld: 3, ..Default::default() }
     }
 
+    /// Reiter "Vorlagen" nach vorne (für die Ersteinrichtung)
+    pub(super) fn vorlagen_zeigen(&mut self) {
+        self.eigenes = false;
+    }
+
     /// Regler und Hex-Feld auf eine Farbe stellen, die nicht vom Farbwähler kommt
     fn uebernehmen(&mut self, f: [u8; 3], hex: String) {
         let (h, s, v) = egui::ecolor::hsv_from_rgb(f.map(|x| x as f32 / 255.0));
@@ -194,7 +199,7 @@ fn karte_malen(p: &egui::Painter, r: Rect, v: &Vorlage, h: f32) {
     strich(kx, ky + 9.0, kb * 0.62, 3.0, f.text_2);
     let schalter = Rect::from_min_size(Pos2::new(kasten.right() - 25.0, ky - 1.0), Vec2::new(16.0, 9.0));
     t::verlauf_mit(p, schalter, 5, f.verlauf_a, f.verlauf_b, 1.0);
-    p.circle_filled(Pos2::new(schalter.right() - 4.5, schalter.center().y), 3.0, f.auf_akzent);
+    p.circle_filled(Pos2::new(schalter.right() - 4.5, schalter.center().y), 3.0, t::schalter_knopf(&f));
     let knopf = Rect::from_min_size(Pos2::new(kx, kasten.bottom() - 21.0), Vec2::new(kb * (0.42 + 0.06 * h), 11.0));
     t::verlauf_mit(p, knopf, 5, f.verlauf_a, f.verlauf_b, 1.0);
     p.text(Pos2::new(x, r.bottom() - 15.0), egui::Align2::LEFT_CENTER, v.name, t::fett(13.0), f.text);

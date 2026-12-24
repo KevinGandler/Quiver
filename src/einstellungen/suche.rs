@@ -61,6 +61,12 @@ pub fn passt(texte: &[&str]) -> bool {
     })
 }
 
+/// Kommt eins der Suchwörter als ganzes Wort in diesem Namen vor?
+pub fn nennt(name: &str) -> bool {
+    let name = name.to_lowercase();
+    WOERTER.with(|w| w.borrow().iter().any(|wort| name.split(|c: char| !c.is_alphanumeric()).any(|n| n == wort)))
+}
+
 pub fn treffer_zaehlen() {
     TREFFER.with(|t| t.set(t.get() + 1));
 }
@@ -92,8 +98,9 @@ mod tests {
         // Der Ort zählt nur als ganzes Wort: "hauptdock" findet alles in diesem Dock, "haupt" nicht
         setzen("hauptdock zoom");
         assert!(passt(&["Zoom"]));
+        assert!(nennt("Mein Hauptdock") && !nennt("Links"));
         setzen("haupt zoom");
-        assert!(!passt(&["Zoom"]));
+        assert!(!passt(&["Zoom"]) && !nennt("Hauptdock"));
         setzen("");
         assert!(!aktiv());
         assert!(passt(&["egal"]));

@@ -14,6 +14,7 @@ mod lage; // Wo sitzt ein Dock? Bildschirme, Position, Größe
 mod lautstaerke; // Lautstärke-Regler: kleine Karte neben einem Dock
 mod medien; // Was Windows gerade abspielt (Titel, Cover, Position) + Pause/Weiter/Zurück
 mod menue; // dunkle Rechtsklick-Menüs
+mod nummer; // App per Nummer starten (kleines Fenster zum Eintippen)
 mod player; // Musik-Player: eigene Karte neben einem Dock
 mod render; // Software-Maler (Pixel, Formen, Icons)
 mod schrift; // Text malen
@@ -30,11 +31,14 @@ mod laufend; // Läuft eine App gerade? (Fenster, Steam)
 mod config; // config.toml lesen/schreiben
 mod einstellungen; // Einstellungsfenster (Ordner einstellungen/: Theme, Bausteine, Seiten, Vorschau)
 mod logo; // das Quiver-Logo
+mod neuigkeiten; // "Was ist neu" (Texte in neuigkeiten.toml)
+mod sicherung; // Sicherungen mit Icons + Verknüpfungen, frühere Stände
 mod sprache; // Übersetzungen (Texte im Code sind deutsch, sprachen/*.toml übersetzen sie)
 
 // Windows-Anbindung
 mod autostart; // Autostart an/aus
 mod installation; // Eintrag in "Apps & Features", Deinstallieren
+mod kuerzel; // globale Tastenkürzel
 mod ton; // Lautstärke von Windows lesen und einstellen
 mod tray; // Symbol neben der Uhr
 mod update; // nach Updates schauen und installieren
@@ -55,7 +59,12 @@ fn main() {
     // Mit "--einstellungen" gestartet? Dann NUR das Einstellungsfenster zeigen.
     let argumente: Vec<String> = std::env::args().collect();
     if argumente.iter().any(|a| a == "--einstellungen") {
-        einstellungen::starte();
+        einstellungen::starte(argumente.iter().any(|a| a == "--erststart"));
+        return;
+    }
+    // "--hinweis": kleines Fenster "Was ist neu" oder "Quiver ist abgestürzt"
+    if argumente.iter().any(|a| a == "--hinweis") {
+        einstellungen::hinweis();
         return;
     }
     // "--autostart an|aus": kommt vom Installer (Häkchen "Mit Windows starten")
@@ -118,6 +127,9 @@ fn main() {
     // In Windows als installierte App eintragen (Einstellungen → Apps → Deinstallieren)
     installation::registrieren();
 
+    // Noch keine Config? Dann ist das der allererste Start → danach die Ersteinrichtung zeigen
+    let erster_start = !config::config_pfad().exists();
+
     // Steuerfenster, Tray-Icon und alle Docks starten
     if let Err(fehler) = dock::starte() {
         eprintln!("Dock konnte nicht erstellt werden: {fehler}");
@@ -125,7 +137,18 @@ fn main() {
     }
     if nach_update {
         std::thread::sleep(std::time::Duration::from_millis(300)); // altes Fenster ist sicher zu
+    }
+    if erster_start {
+        neuigkeiten::gesehen_merken(); // für neue Nutzer ist alles neu
+        dock::fenster_starten(&["--einstellungen", "--erststart"]);
+    } else if absturz_datei().exists() || !neuigkeiten::ungesehen().is_empty() {
+        dock::fenster_starten(&["--hinweis"]);
+    } else if nach_update {
         dock::oeffne_einstellungen();
+    }
+    // Den Stand von jetzt merken — so kommst du zurück, wenn beim Umbauen etwas schiefgeht
+    if let Some(c) = config::lade_vorhanden().filter(|_| !erster_start) {
+        sicherung::stand_merken(&c);
     }
 
     // Die Nachrichten-Schleife: das Herz jedes Windows-Programms. Zwei Betriebsarten:
@@ -162,6 +185,9 @@ fn main() {
 
 /// Stürzt Quiver ab, schreiben wir vorher noch auf, was passiert ist:
 /// %APPDATA%\Quiver\absturz.log  (die neuesten Einträge stehen unten)
+///
+/// Dazu dasselbe in `absturz_datei()`: Liegt die beim nächsten Start da, fragt Quiver, ob du den
+/// Fehler melden willst.
 fn absturz_protokoll_einrichten() {
     let vorher = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -175,6 +201,12 @@ fn absturz_protokoll_einrichten() {
             use std::io::Write;
             let _ = f.write_all(text.as_bytes());
         }
+        let _ = std::fs::write(absturz_datei(), &text);
         vorher(info); // die normale Fehlermeldung trotzdem noch ausgeben
     }));
+}
+
+/// Der letzte Absturz, von dem du noch nichts weißt
+pub fn absturz_datei() -> std::path::PathBuf {
+    config::config_pfad().with_file_name("absturz.neu")
 }

@@ -41,9 +41,21 @@ pub fn ordner_oeffnen(ordner: &std::path::Path) {
     let _ = std::process::Command::new("explorer").arg(ordner).spawn();
 }
 
-/// Webseite im Standard-Browser öffnen
+/// Webseite im Standard-Browser (oder Datei mit ihrem Programm) öffnen
 pub fn webseite_oeffnen(adresse: &str) {
-    let _ = std::process::Command::new("explorer").arg(adresse).spawn();
+    // (Nicht über "explorer <adresse>": Der verschluckt sich an Adressen mit "?" und "=")
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    let adresse = breit(adresse);
+    unsafe {
+        let oeffnen = windows_sys::w!("open");
+        ShellExecuteW(std::ptr::null_mut(), oeffnen, adresse.as_ptr(), null(), null(), SW_SHOWNORMAL);
+    }
+}
+
+/// Hat ein anderes Programm dieses Tastenkürzel schon? (weiß nur das laufende Dock)
+pub fn kuerzel_belegt(nummer: usize) -> bool {
+    let steuer = unsafe { FindWindowW(breit(STEUER_KLASSE).as_ptr(), null()) };
+    !steuer.is_null() && crate::kuerzel::belegt(steuer, nummer)
 }
 
 /// Deinstallieren starten. Eigener Prozess: fragt nach, beendet Quiver (samt diesem Fenster)

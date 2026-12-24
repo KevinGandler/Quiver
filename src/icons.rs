@@ -93,7 +93,11 @@ fn cache_datei(eintrag: &crate::config::AppEintrag) -> std::path::PathBuf {
 }
 
 fn cache_lesen(eintrag: &crate::config::AppEintrag) -> Option<Icon> {
-    let daten = std::fs::read(cache_datei(eintrag)).ok()?;
+    dekodieren(&std::fs::read(cache_datei(eintrag)).ok()?)
+}
+
+/// Unser eigenes kleines Bildformat (Zwischenspeicher und eigene Icons aus einer Sicherung)
+fn dekodieren(daten: &[u8]) -> Option<Icon> {
     if daten.len() < 12 || &daten[..4] != b"QIC1" {
         return None;
     }
@@ -106,11 +110,7 @@ fn cache_lesen(eintrag: &crate::config::AppEintrag) -> Option<Icon> {
     Some(Icon { breite, hoehe, pixel })
 }
 
-fn cache_schreiben(eintrag: &crate::config::AppEintrag, icon: &Icon) {
-    let datei = cache_datei(eintrag);
-    if let Some(ordner) = datei.parent() {
-        let _ = std::fs::create_dir_all(ordner);
-    }
+pub fn kodieren(icon: &Icon) -> Vec<u8> {
     let mut daten = Vec::with_capacity(12 + icon.pixel.len() * 4);
     daten.extend_from_slice(b"QIC1");
     daten.extend_from_slice(&(icon.breite as u32).to_le_bytes());
@@ -118,7 +118,20 @@ fn cache_schreiben(eintrag: &crate::config::AppEintrag, icon: &Icon) {
     for p in &icon.pixel {
         daten.extend_from_slice(&p.to_le_bytes());
     }
-    let _ = std::fs::write(datei, daten);
+    daten
+}
+
+/// Das Icon eines Eintrags als Datei (für die Sicherung)
+pub fn als_datei(eintrag: &crate::config::AppEintrag) -> Option<Vec<u8>> {
+    lade_fuer(eintrag).map(|i| kodieren(&verkleinern(&i, CACHE_GROESSE)))
+}
+
+fn cache_schreiben(eintrag: &crate::config::AppEintrag, icon: &Icon) {
+    let datei = cache_datei(eintrag);
+    if let Some(ordner) = datei.parent() {
+        let _ = std::fs::create_dir_all(ordner);
+    }
+    let _ = std::fs::write(datei, kodieren(icon));
 }
 
 /// Alte Icon-Dateien wegräumen, die zu keiner App mehr gehören (App entfernt, eigenes Icon
@@ -206,6 +219,9 @@ pub fn lade_bild(pfad: &str) -> Option<Icon> {
     const IID_BILD_FABRIK: GUID = GUID::from_u128(0xBCC18B79_BA16_442F_80C4_8A59C30C463B);
     type GetImage = unsafe extern "system" fn(*mut c_void, SIZE, i32, *mut HBITMAP) -> i32;
     type Release = unsafe extern "system" fn(*mut c_void) -> u32;
+    if pfad.ends_with(".icon") {
+        return dekodieren(&std::fs::read(pfad).ok()?); // aus einer Sicherung (sicherung.rs)
+    }
 
     unsafe {
         let pfad_w = breit(pfad);
@@ -374,6 +390,86 @@ pub fn verkleinern(icon: &Icon, ziel: i32) -> Icon {
         }
     }
     Icon { breite: ziel, hoehe: ziel, pixel }
+}
+
+/// Graue Kachel für gelöschte Programme, von denen es kein Icon mehr gibt
+pub fn platzhalter() -> Icon {
+    Icon { breite: 64, hoehe: 64, pixel: vec![0xFF78_7882; 64 * 64] }
+}
+
+/// Lässt ein Icon nach rechts oben in Pixel zerfallen und setzt ein Warndreieck in die Ecke — so
+/// sieht man: Das Programm ist gelöscht.
+/// Immer dasselbe Muster, damit das Icon nicht bei jedem Neuladen anders aussieht.
+pub fn zerfallen(icon: &Icon) -> Icon {
+    const N: usize = 8; // Kästchen pro Seite
+    let (b, h) = (icon.breite as usize, icon.hoehe as usize);
+    let mut pixel = vec![0u32; b * h];
+    let mut fliegen = Vec::new();
+    for y in 0..N {
+        for x in 0..N {
+            let zufall = ((x * 37 + y * 59 + x * y * 13) % 17) as f32 / 17.0;
+            let t = (x + N - 1 - y) as f32 / (2 * N - 2) as f32; // 0 = links unten, 1 = rechts oben
+            let (x0, x1, y0, y1) = (x * b / N, (x + 1) * b / N, y * h / N, (y + 1) * h / N);
+            if zufall > t * 1.75 - 0.5 {
+                for zeile in y0..y1 {
+                    pixel[zeile * b + x0..zeile * b + x1].copy_from_slice(&icon.pixel[zeile * b + x0..zeile * b + x1]);
+                }
+            } else if zufall > t * 1.2 - 0.62 && x1 > x0 && y1 > y0 {
+                fliegen.push((t, x0, x1, y0, y1));
+            }
+        }
+    }
+    // Lose Stückchen: kleiner, blasser und ein Stück weggeflogen, in der Durchschnittsfarbe des Kästchens
+    for (t, x0, x1, y0, y1) in fliegen {
+        let mut summe = [0u32; 4];
+        for zeile in y0..y1 {
+            for p in &icon.pixel[zeile * b + x0..zeile * b + x1] {
+                for (k, s) in summe.iter_mut().enumerate() {
+                    *s += (p >> (24 - 8 * k)) & 255;
+                }
+            }
+        }
+        let anzahl = ((x1 - x0) * (y1 - y0)) as f32;
+        let farbe = summe.map(|s| s as f32 / anzahl * (1.05 - t * 0.65).min(1.0));
+        let (dx, dy) = ((t * 0.14 * b as f32) as usize, (t * 0.14 * h as f32) as usize);
+        let (seite_x, seite_y) = (((x1 - x0) * 5 / 8).max(1), ((y1 - y0) * 5 / 8).max(1));
+        for zeile in y0..y0 + seite_y {
+            let Some(zeile) = zeile.checked_sub(dy) else { continue };
+            for spalte in (x0 + dx..x0 + dx + seite_x).filter(|&s| s < b) {
+                let unten = pixel[zeile * b + spalte];
+                let rest = 1.0 - farbe[0] / 255.0;
+                pixel[zeile * b + spalte] = (0..4).fold(0, |p, k| {
+                    let alt = ((unten >> (24 - 8 * k)) & 255) as f32;
+                    p << 8 | (farbe[k] + alt * rest).round().min(255.0) as u32
+                });
+            }
+        }
+    }
+    warndreieck(&mut pixel, b, h);
+    Icon { breite: icon.breite, hoehe: icon.hoehe, pixel }
+}
+
+/// Gelbes Warndreieck mit dunklem Rand unten rechts ins Bild malen (Maße für ein 64er-Icon)
+fn warndreieck(pixel: &mut [u32], b: usize, h: usize) {
+    const GELB: u32 = 0xFFC02E;
+    const DUNKEL: u32 = 0x1C2130;
+    let s = b.min(h) as f32 / 64.0;
+    for (i, p) in pixel.iter_mut().enumerate() {
+        let x = ((i % b) as f32 + 0.5 - b as f32) / s + 64.0;
+        let y = ((i / b) as f32 + 0.5 - h as f32) / s + 64.0;
+        let form = crate::player::abstand_dreieck((x, y), (48.5, 40.5), (59.0, 59.0), (38.0, 59.0));
+        let strich = (x - 48.5).hypot(y - y.clamp(47.0, 52.0)) - 1.6;
+        let punkt = (x - 48.5).hypot(y - 57.0) - 1.8;
+        for (abstand, farbe) in [(form - 4.6, DUNKEL), (form - 2.2, GELB), (strich.min(punkt), DUNKEL)] {
+            let deckung = (0.5 - abstand * s).clamp(0.0, 1.0); // weiche Kante
+            if deckung > 0.0 {
+                *p = (0..4).fold(0, |neu, k| {
+                    let v = |c: u32| ((c >> (24 - 8 * k)) & 255) as f32;
+                    neu << 8 | (v(farbe | 0xFF00_0000) * deckung + v(*p) * (1.0 - deckung)).round() as u32
+                });
+            }
+        }
+    }
 }
 
 /// Für jeden Ziel-Pixel: welche Quell-Pixel gehören dazu und mit welchem Anteil?
@@ -621,5 +717,56 @@ fn papierkorb_icon() -> Option<Icon> {
         let icon = icon_zu_pixel(handle);
         DestroyIcon(handle);
         icon.map(zuschneiden).map(|i| verkleinern(&i, CACHE_GROESSE))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zerfallenes_icon() {
+        for (breite, hoehe) in [(192, 192), (32, 32), (100, 60), (5, 5), (1, 1)] {
+            let ganz = Icon { breite, hoehe, pixel: vec![0xFF20_80E0; (breite * hoehe) as usize] };
+            let z = zerfallen(&ganz);
+            assert_eq!((z.breite, z.hoehe, z.pixel.len()), (breite, hoehe, ganz.pixel.len()));
+            // vormultipliziert: keine Farbe über der Deckkraft (sonst leuchten Ränder)
+            assert!(z.pixel.iter().all(|p| (0..3).all(|k| (p >> (8 * k)) & 255 <= p >> 24)));
+        }
+        let z = zerfallen(&platzhalter());
+        let sichtbar = z.pixel.iter().filter(|p| **p != 0).count() as f32 / z.pixel.len() as f32;
+        assert!((0.5..0.95).contains(&sichtbar), "{sichtbar}");
+        assert_eq!(z.pixel[63 * 64], 0xFF78_7882, "links unten bleibt heil");
+        assert_eq!(z.pixel[56 * 64 + 42], 0xFFFF_C02E, "Warndreieck rechts unten");
+    }
+
+    /// Vorschau: ICONS=<Ordner mit .icon-Dateien> AUS=<Datei>.ppm
+    #[test]
+    #[ignore]
+    fn zerfallen_vorschau() {
+        let mut alle: Vec<_> = std::fs::read_dir(std::env::var("ICONS").unwrap()).unwrap().flatten().collect();
+        alle.sort_by_key(|e| e.path());
+        let (g, zeile) = (96usize, 12usize);
+        let hoehe = alle.len().div_ceil(zeile) * (g + 60);
+        let mut bild = vec![[0x36u8, 0x45, 0x6B]; zeile * (g + 8) * hoehe];
+        for (n, e) in alle.iter().enumerate() {
+            let d = std::fs::read(e.path()).unwrap();
+            let zahl = |i: usize| i32::from_le_bytes(d[i..i + 4].try_into().unwrap());
+            let pixel = d[12..].chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+            let z = zerfallen(&Icon { breite: zahl(4), hoehe: zahl(8), pixel });
+            for (px, dy) in [(g, 0), (40, g + 6)] {
+                let k = verkleinern(&z, px as i32);
+                for (i, p) in k.pixel.iter().enumerate() {
+                    let (x, y) = (i % k.breite as usize, i / k.breite as usize);
+                    let ort = &mut bild[(n / zeile * (g + 60) + dy + y) * zeile * (g + 8) + n % zeile * (g + 8) + x];
+                    for (k, o) in ort.iter_mut().enumerate() {
+                        *o = (((p >> (16 - 8 * k)) & 255) + *o as u32 * (255 - (p >> 24)) / 255).min(255) as u8;
+                    }
+                }
+            }
+        }
+        let mut aus = format!("P6\n{} {hoehe}\n255\n", zeile * (g + 8)).into_bytes();
+        aus.extend(bild.concat());
+        std::fs::write(std::env::var("AUS").unwrap(), aus).unwrap();
     }
 }

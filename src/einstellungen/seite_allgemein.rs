@@ -3,13 +3,15 @@
 use super::bausteine::{self as b, Art};
 use super::thema::{self as t, A1, A2, A5};
 use super::{datei_stamm, system, EinstellungsApp};
+use crate::kuerzel::{self, Kuerzel};
+use crate::sicherung;
 use crate::sprache::{tr, trf, SPRACHEN};
 use crate::{autostart, config, lage};
 use eframe::egui;
 
 impl EinstellungsApp {
     pub(super) fn seite_allgemein(&mut self, ui: &mut egui::Ui) {
-        b::seiten_titel(ui, tr("Allgemein"), tr("Gilt für alle Docks"));
+        b::seiten_titel(ui, tr("Allgemein"), tr("Start, Formen, HDR und Sicherung"));
         ui.add_space(A5 - A1);
         b::rollbereich(ui, "allgemein", |ui| self.allgemein_inhalt(ui));
     }
@@ -118,10 +120,22 @@ impl EinstellungsApp {
                 }
             });
             g.schalter(tr("Mit Windows starten"), "", &mut autostart);
-            g.schalter(tr("Strg + Alt + D"), tr("Alle Docks ein- und ausblenden"), &mut allgemein.tastenkuerzel);
+        });
+        // ── Tastenkürzel ────────────────────────────────────
+        let mut fehler = None;
+        b::gruppe(ui, tr("Tastenkürzel"), |g| {
+            let a = &mut *allgemein;
+            let (docks, nummer) = (a.kuerzel_docks.clone(), a.kuerzel_nummer.clone());
+            let name = tr("Alle Docks ein- und ausblenden");
+            let k = (kuerzel::DOCKS, &mut a.tastenkuerzel, &mut a.kuerzel_docks, nummer.as_str());
+            fehler = kuerzel_zeile(g, name, "", k, &mut self.aufnahme);
+            let name = tr("App per Nummer starten");
+            let hinweis = tr("Nummern stehen über den Icons — Zahl eintippen startet");
+            let k = (kuerzel::NUMMER, &mut a.nummer_start, &mut a.kuerzel_nummer, docks.as_str());
+            fehler = fehler.or(kuerzel_zeile(g, name, hinweis, k, &mut self.aufnahme));
         });
         // ── Gilt für alle Docks ─────────────────────────────
-        b::gruppe(ui, tr("Docks"), |g| {
+        b::gruppe(ui, tr("Gilt für alle Docks"), |g| {
             g.schalter(
                 tr("Klick auf laufende App wechselt zu ihr"),
                 tr("Wie die Taskleiste — sonst startet sie immer neu"),
@@ -134,16 +148,12 @@ impl EinstellungsApp {
             self.config.allgemein.sprache = sprache;
             ui.ctx().request_repaint();
         }
-        if autostart != self.autostart {
-            // Direkt in die Registry schreiben (gehört nicht in die config.toml)
-            if autostart::setzen(autostart) {
-                self.autostart = autostart;
-                self.gespeichert_melden(jetzt);
-            } else {
-                self.warnen(jetzt, tr("Autostart konnte nicht geändert werden"));
-            }
+        if let Some(fehler) = fehler {
+            self.warnen(jetzt, fehler);
         }
+        self.autostart_setzen(autostart, jetzt);
 
+        self.formen_gruppe(ui);
         self.hdr_gruppe(ui, jetzt);
 
         let mut import = false;
@@ -164,13 +174,18 @@ impl EinstellungsApp {
         if import {
             self.importieren(jetzt);
         }
+        self.staende_gruppe(ui, jetzt);
 
+        let mut einrichten = false;
         b::aufklappbar(
             ui,
             egui::Id::unique("allgemein_erweitert"),
             tr("Erweitert"),
-            tr("Einstellungsdatei und Deinstallation"),
+            tr("Ersteinrichtung, Einstellungsdatei, Deinstallation"),
             |g| {
+                g.zeile(tr("Ersteinrichtung"), tr("Docks, Look und Farben nochmal auswählen"), 100.0, |ui| {
+                    einrichten = b::knopf(ui, tr("Öffnen"), Art::Normal).clicked();
+                });
                 let pfad = config::config_pfad();
                 g.zeile(tr("Einstellungsdatei"), &pfad.display().to_string(), 140.0, |ui| {
                     if b::knopf(ui, tr("Ordner öffnen"), Art::Normal).clicked() {
@@ -191,13 +206,54 @@ impl EinstellungsApp {
                 );
             },
         );
+        if einrichten {
+            self.einrichtung_starten(false);
+        }
+    }
+
+    /// Autostart direkt in die Registry schreiben (gehört nicht in die config.toml)
+    pub(super) fn autostart_setzen(&mut self, an: bool, jetzt: f64) {
+        if an == self.autostart {
+            return;
+        }
+        if autostart::setzen(an) {
+            self.autostart = an;
+            self.gespeichert_melden(jetzt);
+        } else {
+            self.warnen(jetzt, tr("Autostart konnte nicht geändert werden"));
+        }
+    }
+
+    /// Frühere Stände (sicherung.rs) zum Wiederherstellen
+    fn staende_gruppe(&mut self, ui: &mut egui::Ui, jetzt: f64) {
+        let mut gewaehlt = None;
+        let hinweis = tr("Quiver merkt sich bei jedem Start den Stand davor");
+        b::aufklappbar(ui, egui::Id::unique("staende"), tr("Frühere Stände"), hinweis, |g| {
+            let staende = self.staende.get_or_insert_with(staende_lesen);
+            if staende.is_empty() {
+                g.frei(|ui| {
+                    b::hinweis(ui, tr("Noch keine — nach dem nächsten Start steht hier der erste"), t::text_2())
+                });
+            }
+            for s in staende.iter() {
+                let was = trf("{docks} Docks, {apps} Apps", &[("docks", &s.docks), ("apps", &s.apps)]);
+                g.zeile(&vor_wann(s.zeit), &was, 150.0, |ui| {
+                    if b::knopf(ui, tr("Wiederherstellen"), Art::Normal).clicked() {
+                        gewaehlt = Some(s.datei.clone());
+                    }
+                });
+            }
+        });
+        if let Some(datei) = gewaehlt {
+            self.einspielen(&datei, jetzt);
+        }
     }
 
     /// Alles (frisch von der Platte, mit Apps) in eine Datei schreiben
     fn exportieren(&mut self) {
         let Some(ziel) = system::datei_dialog(true) else { return };
         let ergebnis =
-            config::lade_vorhanden().and_then(|c| config::als_text(&c)).map(|text| std::fs::write(&ziel, text));
+            config::lade_vorhanden().and_then(|c| sicherung::als_text(&c)).map(|text| std::fs::write(&ziel, text));
         self.sicherung = Some(match ergebnis {
             Some(Ok(())) => (trf("Gesichert: {ziel}", &[("ziel", &ziel)]), true),
             _ => (tr("Konnte nicht gespeichert werden.").into(), false),
@@ -206,8 +262,13 @@ impl EinstellungsApp {
 
     /// Sicherung einlesen, alles ersetzen und dem Dock Bescheid sagen
     fn importieren(&mut self, jetzt: f64) {
-        let Some(quelle) = system::datei_dialog(false) else { return };
-        let neu = std::fs::read_to_string(&quelle).ok().and_then(|t| config::aus_text(&t));
+        if let Some(quelle) = system::datei_dialog(false) {
+            self.einspielen(quelle.as_ref(), jetzt);
+        }
+    }
+
+    fn einspielen(&mut self, quelle: &std::path::Path, jetzt: f64) {
+        let neu = std::fs::read_to_string(quelle).ok().and_then(|t| sicherung::aus_text(&t));
         let Some(neu) = neu else {
             self.sicherung = Some((tr("Das ist keine gültige Quiver-Sicherung.").into(), false));
             return;
@@ -217,6 +278,11 @@ impl EinstellungsApp {
             return;
         }
         let anzahl = neu.docks.len();
+        // Den jetzigen Stand vorher merken → auch das hier lässt sich zurücknehmen
+        if let Some(alt) = config::lade_vorhanden() {
+            sicherung::stand_merken(&alt);
+        }
+        self.staende = None;
         config::speichere(&neu);
         self.config = neu.clone();
         self.gespeichert = neu;
@@ -245,4 +311,88 @@ fn sprach_auswahl(ui: &mut egui::Ui, aktuell: &str) -> Option<String> {
         }
     });
     neu
+}
+
+/// Eine Zeile unter "Frühere Stände"
+pub(super) struct FruehererStand {
+    datei: std::path::PathBuf,
+    zeit: u64,
+    docks: usize,
+    apps: usize,
+}
+
+fn staende_lesen() -> Vec<FruehererStand> {
+    let lesen = |(datei, zeit): (std::path::PathBuf, u64)| {
+        let c = config::aus_text(&std::fs::read_to_string(&datei).ok()?)?;
+        let apps = c.docks.iter().flat_map(|d| &d.apps).filter(|a| !a.ist_trenner()).count();
+        Some(FruehererStand { datei, zeit, docks: c.docks.len(), apps })
+    };
+    sicherung::staende().into_iter().filter_map(lesen).collect()
+}
+
+/// "vor 5 Minuten", "vor 3 Stunden", "vor 4 Tagen" (erst ab 2, das spart die Einzahl)
+fn vor_wann(zeit: u64) -> String {
+    let minuten = sicherung::jetzt().saturating_sub(zeit) / 60;
+    match minuten {
+        0..=1 => tr("gerade eben").into(),
+        2..=119 => trf("vor {anzahl} Minuten", &[("anzahl", &minuten)]),
+        120..=2879 => trf("vor {anzahl} Stunden", &[("anzahl", &(minuten / 60))]),
+        _ => trf("vor {anzahl} Tagen", &[("anzahl", &(minuten / 1440))]),
+    }
+}
+
+/// Zeile für ein Tastenkürzel: Knopf mit den Tasten (anklicken = neu eingeben) + Schalter.
+/// `k`: (Nummer, an/aus, Kürzel, das andere Kürzel). Gibt eine Warnung zurück, falls es nicht geht.
+fn kuerzel_zeile(
+    g: &mut b::Gruppe,
+    name: &str,
+    hinweis: &str,
+    (nummer, an, text, anderes): (usize, &mut bool, &mut String, &str),
+    aufnahme: &mut Option<usize>,
+) -> Option<&'static str> {
+    let nimmt_auf = *aufnahme == Some(nummer);
+    let belegt = *an && !nimmt_auf && system::kuerzel_belegt(nummer);
+    let hinweis =
+        if belegt { tr("Hat schon ein anderes Programm — klick auf die Tasten und nimm andere") } else { hinweis };
+    g.zeile(name, hinweis, 260.0, |ui| {
+        b::kippschalter(ui, an);
+        ui.add_space(A2);
+        ui.add_enabled_ui(*an, |ui| {
+            let (tasten, art) = if nimmt_auf {
+                (tr("Tasten drücken …").to_string(), Art::Primaer)
+            } else {
+                (Kuerzel::lesen(text).map_or_else(|| "–".to_string(), |k| k.anzeige()), Art::Normal)
+            };
+            if b::knopf(ui, &tasten, art).clicked() {
+                *aufnahme = (!nimmt_auf).then_some(nummer);
+            }
+        });
+    });
+    if !nimmt_auf {
+        return None;
+    }
+    let taste = g.ui.input(|i| {
+        i.events.iter().find_map(|e| match e {
+            egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } => Some((*key, *modifiers)),
+            _ => None,
+        })
+    });
+    let (key, m) = taste?;
+    if key == egui::Key::Escape {
+        *aufnahme = None;
+        return None;
+    }
+    let neu = Kuerzel::neu(m.ctrl, m.alt, m.shift, key.name())?;
+    if !neu.erlaubt() {
+        return Some(tr("Nimm mindestens zwei von Strg, Alt und Umschalt dazu"));
+    }
+    *aufnahme = None;
+    if neu.text() == *text {
+        return None;
+    }
+    if neu.text() == anderes || !neu.frei() {
+        return Some(tr("Dieses Tastenkürzel ist schon vergeben"));
+    }
+    *text = neu.text();
+    None
 }

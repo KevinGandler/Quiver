@@ -122,12 +122,17 @@ pub fn rollbereich(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug
 /// Eine Gruppe zusammengehöriger Einstellungen: kleine Überschrift, darunter ein Kasten.
 /// Zwischen den Zeilen kommen die Trennlinien von selbst.
 pub fn gruppe(ui: &mut egui::Ui, titel: &str, inhalt: impl FnOnce(&mut Gruppe)) {
-    // Suche: nur passende Zeilen, ohne Kasten, mit Überschrift "Ort › Gruppe" vor dem ersten Treffer
+    // Suche: nur passende Zeilen, darüber die Überschrift "Ort › Gruppe" — ohne Treffer gar kein Kasten
     if super::suche::aktiv() {
-        let mut g = Gruppe { ui, n: 0, titel: titel.to_string(), kopf: false };
-        inhalt(&mut g);
-        if g.kopf {
-            g.ui.add_space(A4);
+        let vorher = super::suche::treffer();
+        let mut rahmen = kasten_rahmen().begin(ui);
+        let innen = &mut rahmen.content_ui;
+        innen.set_width(innen.available_width());
+        innen.spacing_mut().item_spacing.y = 0.0;
+        inhalt(&mut Gruppe { ui: innen, n: 0, titel: titel.to_string(), kopf: false });
+        if super::suche::treffer() > vorher {
+            rahmen.end(ui);
+            ui.add_space(A3);
         }
         return;
     }
@@ -143,12 +148,16 @@ pub fn gruppe(ui: &mut egui::Ui, titel: &str, inhalt: impl FnOnce(&mut Gruppe)) 
 }
 
 /// Der Kasten einer Gruppe (Hintergrund, feiner Rand, runde Ecken)
-fn kasten<R>(ui: &mut egui::Ui, inhalt: impl FnOnce(&mut egui::Ui) -> R) -> R {
+fn kasten_rahmen() -> egui::Frame {
     egui::Frame::new()
         .fill(t::karte())
         .stroke(Stroke::new(1.0, t::linie()))
         .corner_radius(CornerRadius::same(t::R_GROSS))
         .inner_margin(egui::Margin::symmetric(A4 as i8, A1 as i8))
+}
+
+fn kasten<R>(ui: &mut egui::Ui, inhalt: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    kasten_rahmen()
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -240,7 +249,7 @@ impl Gruppe<'_> {
     /// Farbe wählen (mit Deckkraft)
     pub fn farbe(&mut self, name: &str, hinweis: &str, wert: &mut [u8; 4]) {
         self.zeile(name, hinweis, 190.0, |ui| {
-            ui.spacing_mut().interact_size = Vec2::new(44.0, 26.0);
+            ui.spacing_mut().interact_size = Vec2::new(44.0, t::KNOPF_HOEHE);
             // Mit einer Kopie arbeiten: der Farbwähler rundet sonst schon beim Anzeigen minimal
             let mut kopie = *wert;
             if ui.color_edit_button_srgba_unmultiplied(&mut kopie).changed() {
@@ -273,6 +282,17 @@ impl Gruppe<'_> {
         }
         self.naechste();
         ui_mit_rand(self.ui, inhalt);
+    }
+
+    /// Aufklappbare Zeile in der Gruppe (z. B. die Liste der Animationen), `wert` steht rechts
+    pub fn klappzeile(&mut self, id: egui::Id, titel: &str, wert: &str, inhalt: impl FnOnce(&mut Gruppe)) {
+        // Suche: Inhalt offen, mit eigener Überschrift vor dem ersten Treffer
+        if super::suche::aktiv() {
+            inhalt(&mut Gruppe { ui: self.ui, n: 0, titel: titel.to_string(), kopf: false });
+            return;
+        }
+        self.naechste();
+        klappen(self.ui, id, titel, wert, true, inhalt);
     }
 }
 
@@ -348,65 +368,58 @@ pub fn zeile(ui: &mut egui::Ui, name: &str, hinweis: &str, breite: f32, rechts: 
 
 /// Aufklappbarer Abschnitt (für seltene Einstellungen): ein Kasten mit klickbarer Kopfzeile.
 pub fn aufklappbar(ui: &mut egui::Ui, id: egui::Id, titel: &str, hinweis: &str, inhalt: impl FnOnce(&mut Gruppe)) {
-    aufklappbar_mit_abstand(ui, id, titel, hinweis, A5, inhalt);
-}
-
-/// Wie `aufklappbar`, aber mit eigenem Abstand danach (z. B. eng für lange Listen)
-pub fn aufklappbar_mit_abstand(
-    ui: &mut egui::Ui,
-    id: egui::Id,
-    titel: &str,
-    hinweis: &str,
-    abstand: f32,
-    inhalt: impl FnOnce(&mut Gruppe),
-) {
     // Suche: aufgeklappt wie eine normale Gruppe (Treffer sollen nicht versteckt sein)
     if super::suche::aktiv() {
         gruppe(ui, titel, inhalt);
         return;
     }
+    kasten(ui, |ui| klappen(ui, id, titel, hinweis, false, inhalt));
+    ui.add_space(A5);
+}
+
+/// Klickbare Kopfzeile + Inhalt zum Aufklappen. Der Hinweis steht darunter oder (`rechts`) am Zeilenende.
+fn klappen(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    titel: &str,
+    hinweis: &str,
+    rechts: bool,
+    inhalt: impl FnOnce(&mut Gruppe),
+) {
     let mut zustand = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
-    kasten(ui, |ui| {
-        // Kopfzeile
-        let breite = ui.available_width();
-        let (rect, a) = ui.allocate_exact_size(Vec2::new(breite, t::ZEILE_HOEHE), Sense::click());
-        let offen = zustand.openness(ui.ctx());
-        let h = hover_anim(ui.ctx(), a.id, a.hovered());
-        let p = ui.painter();
-        super::symbole::pfeil(
-            p,
-            Pos2::new(rect.left() + 6.0, rect.center().y),
-            t::mische(t::text_2(), t::text(), h),
-            offen,
+    let breite = ui.available_width();
+    let (rect, a) =
+        ui.allocate_exact_size(Vec2::new(breite, if rechts { 44.0 } else { t::ZEILE_HOEHE }), Sense::click());
+    let offen = zustand.openness(ui.ctx());
+    let h = hover_anim(ui.ctx(), a.id, a.hovered());
+    let p = ui.painter();
+    super::symbole::pfeil(
+        p,
+        Pos2::new(rect.left() + 6.0, rect.center().y),
+        t::mische(t::text_2(), t::text(), h),
+        offen,
+    );
+    let x = rect.left() + 22.0;
+    if hinweis.is_empty() || rechts {
+        p.text(rect.right_center(), egui::Align2::RIGHT_CENTER, hinweis, t::normal(t::S_HINWEIS), t::text_2());
+        p.text(Pos2::new(x, rect.center().y), egui::Align2::LEFT_CENTER, titel, t::normal(t::S_ZEILE), t::text());
+    } else {
+        p.text(Pos2::new(x, rect.center().y - 8.0), egui::Align2::LEFT_CENTER, titel, t::normal(t::S_ZEILE), t::text());
+        p.text(
+            Pos2::new(x, rect.center().y + 9.0),
+            egui::Align2::LEFT_CENTER,
+            hinweis,
+            t::normal(t::S_HINWEIS),
+            t::text_2(),
         );
-        let x = rect.left() + 22.0;
-        if hinweis.is_empty() {
-            p.text(Pos2::new(x, rect.center().y), egui::Align2::LEFT_CENTER, titel, t::normal(t::S_ZEILE), t::text());
-        } else {
-            p.text(
-                Pos2::new(x, rect.center().y - 8.0),
-                egui::Align2::LEFT_CENTER,
-                titel,
-                t::normal(t::S_ZEILE),
-                t::text(),
-            );
-            p.text(
-                Pos2::new(x, rect.center().y + 9.0),
-                egui::Align2::LEFT_CENTER,
-                hinweis,
-                t::normal(t::S_HINWEIS),
-                t::text_2(),
-            );
-        }
-        if a.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            zustand.toggle(ui);
-        }
-        zustand.show_body_unindented(ui, |ui| {
-            let mut g = Gruppe { ui, n: 1, titel: String::new(), kopf: true }; // n = 1 → schon die erste Zeile bekommt eine Trennlinie
-            inhalt(&mut g);
-        });
+    }
+    if a.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        zustand.toggle(ui);
+    }
+    zustand.show_body_unindented(ui, |ui| {
+        let mut g = Gruppe { ui, n: 1, titel: String::new(), kopf: true }; // n = 1 → schon die erste Zeile bekommt eine Trennlinie
+        inhalt(&mut g);
     });
-    ui.add_space(abstand);
 }
 
 // ── Einzelne Bedienelemente ─────────────────────────────────
@@ -431,7 +444,7 @@ pub fn kippschalter(ui: &mut egui::Ui, wert: &mut bool) -> egui::Response {
     p.circle_filled(
         Pos2::new(x, rect.center().y),
         knopf,
-        t::mische(t::text_2(), t::mische(t::text(), t::auf_akzent(), an), an.max(h)),
+        t::mische(t::text_2(), t::mische(t::text(), t::schalter_knopf(&t::aktuell()), an), an.max(h)),
     );
     if antwort.has_focus() {
         p.rect_stroke(rect.expand(2.0), CornerRadius::same(13), Stroke::new(1.5, t::akzent()), StrokeKind::Outside);
@@ -505,8 +518,8 @@ fn wert_feld<T: egui::emath::Numeric>(ui: &mut egui::Ui, wert: &mut T, bereich: 
     let faktor = if !T::INTEGRAL && max <= 2.0 { 100.0 } else { 1.0 };
     let id = ui.scope_id().with("wert_feld");
     let feld_id = id.with("eingabe");
-    let (rect, antwort) = ui.allocate_exact_size(Vec2::new(WERT_BREITE, 26.0), Sense::click());
-    let rund = CornerRadius::same(t::R_KLEIN);
+    let (rect, antwort) = ui.allocate_exact_size(Vec2::new(WERT_BREITE, t::KNOPF_HOEHE), Sense::click());
+    let rund = CornerRadius::same(t::R_MITTEL);
     let mut puffer: Option<String> = ui.data(|d| d.get_temp(id));
 
     let neu_id = id.with("neu");
@@ -591,7 +604,7 @@ pub fn textfeld(ui: &mut egui::Ui, text: &mut String, max_zeichen: usize, breite
         .fill(t::feld())
         .stroke(Stroke::new(1.0, t::linie()))
         .corner_radius(CornerRadius::same(t::R_MITTEL))
-        .inner_margin(egui::Margin::symmetric(A3 as i8, A2 as i8))
+        .inner_margin(egui::Margin::symmetric(A3 as i8, 1)) // (das Feld selbst ist schon KNOPF_HOEHE hoch)
         .show(ui, |ui| {
             ui.add(
                 egui::TextEdit::singleline(text)
@@ -612,6 +625,28 @@ pub fn textfeld(ui: &mut egui::Ui, text: &mut String, max_zeichen: usize, breite
         );
     }
     rahmen.inner
+}
+
+/// Suchfeld mit Lupe
+pub fn suchfeld(ui: &mut egui::Ui, rect: Rect, id: egui::Id, text: &mut String) -> egui::Response {
+    let mut feld = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    let fokus = feld.memory(|m| m.has_focus(id));
+    let (p, rund) = (feld.painter(), CornerRadius::same(t::R_MITTEL));
+    p.rect_filled(rect, rund, t::feld());
+    p.rect_stroke(rect, rund, Stroke::new(1.0, if fokus { t::akzent() } else { t::linie() }), StrokeKind::Inside);
+    super::symbole::lupe(p, Pos2::new(rect.left() + 16.0, rect.center().y), t::text_3());
+    let innen =
+        Rect::from_min_max(Pos2::new(rect.left() + 30.0, rect.top()), Pos2::new(rect.right() - 8.0, rect.bottom()));
+    feld.put(
+        innen,
+        egui::TextEdit::singleline(text)
+            .id(id)
+            .frame(egui::Frame::NONE)
+            .hint_text(egui::RichText::new(tr("Suchen")).color(t::text_3()))
+            .align(egui::Align2::LEFT_CENTER)
+            .char_limit(60)
+            .desired_width(innen.width()),
+    )
 }
 
 /// Wie breit werden die Segmente für diese Namen?
@@ -694,12 +729,12 @@ pub fn segmente(
 pub enum Art {
     Primaer, // die eine wichtige Aktion (Akzentfarbe)
     Normal,  // alles andere
-    Gefahr,  // Löschen, Deinstallieren (rot, aber zurückhaltend)
+    Gefahr,  // Löschen, Deinstallieren (wird unter der Maus rot)
 }
 
 /// Ein Knopf
 pub fn knopf(ui: &mut egui::Ui, text: &str, art: Art) -> egui::Response {
-    let schrift = t::normal(13.5);
+    let schrift = if art == Art::Primaer { t::fett(13.5) } else { t::normal(13.5) };
     let groesse = Vec2::new(text_breite(ui, text, schrift.clone()) + 2.0 * A3 + 4.0, t::KNOPF_HOEHE);
     let (rect, antwort) = ui.allocate_exact_size(groesse, Sense::click());
     let aktiv = ui.is_enabled();
@@ -707,11 +742,16 @@ pub fn knopf(ui: &mut egui::Ui, text: &str, art: Art) -> egui::Response {
     let gedrueckt = antwort.is_pointer_button_down_on();
     let (fuellung, rand, schrift_farbe) = match art {
         Art::Primaer => (Color32::WHITE.gamma_multiply(0.1 * h), Color32::TRANSPARENT, t::auf_akzent()),
-        Art::Normal => (t::mische(t::steuer(), t::steuer_hover(), h), Color32::TRANSPARENT, t::text()),
+        Art::Normal => (
+            t::mische(t::steuer(), t::steuer_hover(), h),
+            t::mische(t::steuer(), t::text(), 0.12 + 0.08 * h),
+            t::text(),
+        ),
+        // In Ruhe wie ein normaler Knopf, erst unter der Maus rot
         Art::Gefahr => (
-            t::deckkraft(t::rot(), 0.08 + 0.12 * h),
-            t::deckkraft(t::rot(), 0.35 + 0.3 * h),
-            t::mische(t::rot(), t::text(), 0.25),
+            t::mische(t::steuer(), t::mische(t::flaeche(), t::rot(), 0.2), h),
+            t::mische(t::mische(t::steuer(), t::text(), 0.12), t::rot(), 0.65 * h),
+            t::mische(t::text(), t::mische(t::rot(), t::text(), 0.25), h),
         ),
     };
     let rect = if gedrueckt { rect.shrink(0.5) } else { rect };

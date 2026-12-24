@@ -150,7 +150,7 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
             }
             eintraege.push((TRENNER_EINFUEGEN, tr("Trennlinie dahinter einfügen").into()));
             eintraege.push((0, String::new()));
-            eintraege.push((ENTFERNEN, format!("\u{201E}{}\u{201C} entfernen", e.name)));
+            eintraege.push((ENTFERNEN, trf("„{name}“ entfernen", &[("name", &e.name)])));
         }
         None => {
             eintraege.push((TRENNER_EINFUEGEN, tr("Trennlinie hinzufügen").into()));
@@ -172,7 +172,7 @@ pub(super) unsafe fn dock_menue(fenster: HWND, l: LPARAM) {
         });
     }
     eintraege.push((0, String::new()));
-    eintraege.push((SPERREN, if gesperrt { tr("Dock entsperren") } else { tr("Dock sperren") }.into()));
+    eintraege.push((SPERREN, if gesperrt { tr("Apps entsperren") } else { tr("Apps sperren") }.into()));
     eintraege.push((0, String::new()));
     eintraege.push((EINSTELLUNGEN, tr("Einstellungen …").into()));
 

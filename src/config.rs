@@ -138,6 +138,27 @@ pub struct Einstellungen {
     pub hover_farbe: [u8; 4],
 }
 
+impl Einstellungen {
+    /// Nur das übernehmen, was im Reiter "Aussehen" steht (Position, Verhalten, Sperre bleiben)
+    pub fn aussehen_von(&mut self, e: &Einstellungen) {
+        self.icon_groesse = e.icon_groesse;
+        self.icon_abstand = e.icon_abstand;
+        self.innenabstand = e.innenabstand;
+        self.ecken_radius = e.ecken_radius;
+        self.rand_breite = e.rand_breite;
+        self.hintergrund = e.hintergrund;
+        self.rand = e.rand;
+        self.hover_farbe = e.hover_farbe;
+    }
+
+    /// Sieht dieses Dock genauso aus wie `e`?
+    pub fn gleiches_aussehen(&self, e: &Einstellungen) -> bool {
+        let mut mit = self.clone();
+        mit.aussehen_von(e);
+        mit == *self
+    }
+}
+
 impl Default for Einstellungen {
     fn default() -> Self {
         Einstellungen {
@@ -216,8 +237,12 @@ pub struct DockConfig {
 pub struct Allgemein {
     /// Docks ausblenden, solange ein Spiel/Video im Vollbild läuft
     pub vollbild_ausblenden: bool,
-    /// Tastenkürzel Strg + Alt + D zum Ein-/Ausblenden aller Docks
+    /// Tastenkürzel zum Ein-/Ausblenden aller Docks (an/aus + welches, siehe kuerzel.rs)
     pub tastenkuerzel: bool,
+    pub kuerzel_docks: String,
+    /// Tastenkürzel "App per Nummer starten" (nummer.rs)
+    pub nummer_start: bool,
+    pub kuerzel_nummer: String,
     /// Einmal am Tag auf GitHub nach einer neuen Version schauen
     pub update_pruefen: bool,
     /// Klick auf eine App, die schon läuft: ihr Fenster nach vorne holen (nochmal = minimieren)
@@ -252,6 +277,9 @@ impl Default for Allgemein {
         Allgemein {
             vollbild_ausblenden: true,
             tastenkuerzel: true,
+            kuerzel_docks: crate::kuerzel::STANDARD_DOCKS.into(),
+            nummer_start: true,
+            kuerzel_nummer: crate::kuerzel::STANDARD_NUMMER.into(),
             update_pruefen: true,
             fenster_wechseln: true,
             looks: Vec::new(),
@@ -473,7 +501,10 @@ pub fn lade() -> Config {
                 // Kaputte Datei aufheben, damit deine Docks gerettet werden können
                 let _ = fs::copy(&pfad, pfad.with_file_name("config.kaputt.toml"));
             }
-            match lesbar(&sicherung_pfad()) {
+            // Erst die letzte gute Fassung, dann die früheren Stände (neueste zuerst)
+            let mut ersatz =
+                std::iter::once(sicherung_pfad()).chain(crate::sicherung::staende().into_iter().map(|s| s.0));
+            match ersatz.find_map(|p| lesbar(&p)) {
                 Some(gelesen) => {
                     eprintln!("Config nicht lesbar, nehme die Sicherung");
                     gelesen
@@ -615,7 +646,7 @@ fn standard() -> Config {
             aktiv: true,
             position: 0.5,
             fixiert: true,
-            nur_desktop: true,
+            nur_desktop: false, // sonst liegt das erste Dock hinter den Fenstern und wirkt wie kaputt
             auto_ausblenden: false,
             bildschirm: String::new(),
             einstellungen: Einstellungen::default(),
@@ -636,6 +667,17 @@ pub static APPDATA_SPERRE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aussehen_laesst_verhalten_in_ruhe() {
+        let mut dock =
+            Einstellungen { icon_groesse: 90, gesperrt: true, welle: false, abstand_unten: 77, ..Default::default() };
+        let standard = Einstellungen::default();
+        assert!(!dock.gleiches_aussehen(&standard));
+        dock.aussehen_von(&standard);
+        assert!(dock.gleiches_aussehen(&standard));
+        assert!(dock.icon_groesse == 48 && dock.gesperrt && !dock.welle && dock.abstand_unten == 77);
+    }
 
     #[test]
     fn leere_config_zaehlt_als_kaputt() {

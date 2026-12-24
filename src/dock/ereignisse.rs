@@ -23,9 +23,18 @@ pub(super) unsafe extern "system" fn steuer_ereignis(fenster: HWND, nachricht: u
             config_neu_laden(false);
             0
         }
-        // Tastenkürzel Strg + Alt + D gedrückt
+        // Tastenkürzel gedrückt (kuerzel.rs)
         WM_HOTKEY => {
-            mit_zustand(alle_umschalten);
+            if w == crate::kuerzel::NUMMER {
+                app_per_nummer();
+            } else {
+                mit_zustand(alle_umschalten);
+            }
+            0
+        }
+        // Zahlenfenster ist zu
+        WM_NUMMER => {
+            nummer_fertig(w);
             0
         }
         // Windows meldet: Vollbild-App gestartet oder beendet
@@ -87,7 +96,10 @@ pub(super) unsafe extern "system" fn steuer_ereignis(fenster: HWND, nachricht: u
             let noch_mehr = mit_zustand(|z| {
                 for dock in z.docks.iter_mut() {
                     let offen = dock.apps.iter().position(|a| {
-                        icons::cache_veraltet(&a.eintrag) && !VERSUCHT.with(|v| v.borrow().contains(&a.eintrag.pfad))
+                        // Gelöschte Programme: das letzte gute Icon behalten
+                        !a.geloescht
+                            && icons::cache_veraltet(&a.eintrag)
+                            && !VERSUCHT.with(|v| v.borrow().contains(&a.eintrag.pfad))
                     });
                     if let Some(k) = offen {
                         let app = &mut dock.apps[k];
@@ -130,6 +142,10 @@ pub(super) unsafe extern "system" fn steuer_ereignis(fenster: HWND, nachricht: u
             mit_zustand(papierkorb::pruefen);
             0
         }
+        geloescht::WM_GELOESCHT => {
+            mit_zustand(geloescht::uebernehmen);
+            0
+        }
         WM_TIMER if w == TIMER_HDR => {
             KillTimer(fenster, TIMER_HDR);
             hdr_icons_neu();
@@ -155,17 +171,23 @@ pub(super) unsafe extern "system" fn steuer_ereignis(fenster: HWND, nachricht: u
             hdr_icons_neu(); // HDR evtl. von außen umgeschaltet (Einstellungen, Win+Alt+B)
             DefWindowProcW(fenster, nachricht, w, l)
         }
+        // Abmelden/Herunterfahren: Windows beendet uns ohne WM_DESTROY
+        WM_ENDSESSION if w != 0 => {
+            mit_zustand(|z| z.hdr_automatik.pruefen(&[], |_| false));
+            0
+        }
         WM_DESTROY => {
             tray::entfernen(fenster);
             appbar(fenster, false);
             // Einstellungs- und Umbenennen-Fenster laufen als eigene Prozesse → mitschließen
-            for titel in [einstellungen::TITEL, einstellungen::TITEL_UMBENENNEN] {
+            for titel in [einstellungen::TITEL, einstellungen::TITEL_UMBENENNEN, einstellungen::TITEL_HINWEIS] {
                 let offen = FindWindowW(null(), breit(titel).as_ptr());
                 if !offen.is_null() {
                     PostMessageW(offen, WM_CLOSE, 0, 0);
                 }
             }
             mit_zustand(|z| {
+                z.hdr_automatik.pruefen(&[], |_| false); // von uns eingeschaltetes HDR wieder aus
                 for dock in z.docks.iter_mut() {
                     dock.puffer = None;
                     ablage::abmelden(dock.fenster);

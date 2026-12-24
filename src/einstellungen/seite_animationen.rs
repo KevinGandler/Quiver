@@ -2,14 +2,13 @@
 //
 // Oben die Live-Vorschau (das gerade gewählte Dock) — darin kann man drüberfahren und klicken.
 // Darunter:
-//   - Formen: Trennlinie und Anzeige für laufende Apps (je 6 zum Anklicken)
 //   - 10 Animationen, je 6 Varianten als bewegte Kacheln (rechnen mit effekte.rs wie das Dock)
 //     + Tempo (+ Stärke). Ein Klick auf eine Variante führt sie sofort in der Vorschau vor.
 // Farben passen sich immer dem Look des jeweiligen Docks an.
 
 use super::bausteine::{self as b, Art};
 use super::symbole;
-use super::thema::{self as t, A1, A2, A3};
+use super::thema::{self as t, A2, A3};
 use super::vorschau::{rechnung, Vorfuehrung};
 use super::EinstellungsApp;
 use crate::anim::{self, Feder};
@@ -50,7 +49,7 @@ impl EinstellungsApp {
 
         // Vorschau des gewählten Docks (dieselbe wie auf der Dock-Seite)
         let i = self.index();
-        let hoehe = (ui.available_height() * 0.3).clamp(132.0, 220.0);
+        let hoehe = self.vorschau_hoehe(ui);
         self.vorschau.zeigen(ui, &self.config, i, hoehe);
         let name = &self.config.docks[i].name;
         let name = if name.trim().is_empty() { tr("Dock") } else { name.as_str() };
@@ -64,15 +63,11 @@ impl EinstellungsApp {
         b::rollbereich(ui, "animationen", |ui| self.animationen_inhalt(ui));
     }
 
-    pub(super) fn animationen_inhalt(&mut self, ui: &mut egui::Ui) {
-        let jetzt = ui.input(|i| i.time);
-        let i = self.index();
-        let stil = Stil::von(&self.config.docks[i].einstellungen);
-        let e = self.config.docks[i].einstellungen.clone();
-        let mut vorfuehren: Option<Vorfuehrung> = None;
+    /// Gruppe "Formen" (steht auf der Seite "Allgemein"): Trennlinie und Anzeige für laufende Apps
+    pub(super) fn formen_gruppe(&mut self, ui: &mut egui::Ui) {
+        let e = self.config.docks[self.index()].einstellungen.clone();
+        let stil = Stil::von(&e);
         let an = &mut self.config.allgemein.animationen;
-
-        // ── Formen ──────────────────────────────────────────
         b::gruppe(ui, tr("Formen"), |g| {
             g.frei_mit(tr("Trennlinie"), |ui| {
                 ui.label(egui::RichText::new(tr("Trennlinie")).size(t::S_ZEILE).color(t::text()));
@@ -88,74 +83,85 @@ impl EinstellungsApp {
                     punkt_bild(p, r, form, &e, &stil)
                 }) {
                     an.punkt = neu;
-                    vorfuehren = Some(Vorfuehrung::Laufend);
                 }
             });
         });
+    }
+
+    pub(super) fn animationen_inhalt(&mut self, ui: &mut egui::Ui) {
+        let jetzt = ui.input(|i| i.time);
+        let i = self.index();
+        let stil = Stil::von(&self.config.docks[i].einstellungen);
+        let e = self.config.docks[i].einstellungen.clone();
+        let mut vorfuehren: Option<Vorfuehrung> = None;
+        let an = &mut self.config.allgemein.animationen;
 
         // ── Die 10 Animationen ──────────────────────────────
-        if !super::suche::aktiv() {
-            ui.add(egui::Label::new(
-                egui::RichText::new(tr("Bewegung")).font(t::fett(t::S_ABSCHNITT)).color(t::text_2()),
-            ));
-            ui.add_space(A1);
-        }
         let alle = *an; // Kacheln brauchen auch die anderen Effekte (Lauf-Form, "Hinzufügen")
         let zeit = ui.input(|i| i.time);
-        for (gruppe, effekt, vorfuehrung) in gruppen(an) {
-            let aktuell = tr(gruppe.namen[effekt.stil() as usize]);
-            let hinweis = if effekt.tempo != 1.0 || effekt.staerke != 1.0 {
-                trf("{aktuell} · angepasst", &[("aktuell", &aktuell)])
-            } else {
-                aktuell.to_string()
-            };
-            let id = egui::Id::unique(("anim", gruppe.titel));
-            b::aufklappbar_mit_abstand(ui, id, tr(gruppe.titel), &hinweis, A2, |g| {
-                g.frei(|ui| {
-                    b::hinweis(ui, tr(gruppe.hinweis), t::text_2());
-                    let basis = *effekt;
-                    if let Some(neu) = form_kacheln(ui, gruppe.titel, &gruppe.namen, basis.stil(), |p, r, variante| {
-                        let demo = Effekt { stil: variante, ..basis };
-                        demo_bild(p, r, vorfuehrung, demo, &alle, &e, &stil, zeit);
-                        if p.clip_rect().intersects(r) {
-                            p.ctx().request_repaint();
-                        }
-                    }) {
-                        effekt.stil = neu;
-                        vorfuehren = Some(vorfuehrung);
-                    }
-                });
-                g.regler(tr("Tempo"), tr("Langsamer ← → schneller"), &mut effekt.tempo, 0.5..=2.0, |v| {
-                    format!("{:.0} %", v * 100.0)
-                });
-                if let Some(was) = gruppe.staerke {
-                    g.regler(tr("Stärke"), tr(was), &mut effekt.staerke, 0.5..=1.5, |v| format!("{:.0} %", v * 100.0));
-                }
-                g.zeile("", "", 280.0, |ui| {
-                    if b::knopf(ui, tr("Vorführen"), Art::Normal).clicked() {
-                        vorfuehren = Some(vorfuehrung);
-                    }
-                    let standard = *effekt == Effekt::default();
-                    ui.add_enabled_ui(!standard, |ui| {
-                        if b::knopf(ui, tr("Standard"), Art::Normal).on_hover_text(tr("So wie es immer war")).clicked()
+        b::gruppe(ui, tr("Bewegung"), |g| {
+            for (gruppe, effekt, vorfuehrung) in gruppen(an) {
+                let aktuell = tr(gruppe.namen[effekt.stil() as usize]);
+                let hinweis = if effekt.tempo != 1.0 || effekt.staerke != 1.0 {
+                    trf("{aktuell} · angepasst", &[("aktuell", &aktuell)])
+                } else {
+                    aktuell.to_string()
+                };
+                let id = egui::Id::unique(("anim", gruppe.titel));
+                g.klappzeile(id, tr(gruppe.titel), &hinweis, |g| {
+                    g.frei(|ui| {
+                        b::hinweis(ui, tr(gruppe.hinweis), t::text_2());
+                        let basis = *effekt;
+                        if let Some(neu) =
+                            form_kacheln(ui, gruppe.titel, &gruppe.namen, basis.stil(), |p, r, variante| {
+                                let demo = Effekt { stil: variante, ..basis };
+                                demo_bild(p, r, vorfuehrung, demo, &alle, &e, &stil, zeit);
+                                if p.clip_rect().intersects(r) {
+                                    p.ctx().request_repaint();
+                                }
+                            })
                         {
-                            *effekt = Effekt::default();
+                            effekt.stil = neu;
                             vorfuehren = Some(vorfuehrung);
                         }
                     });
+                    g.regler(tr("Tempo"), tr("Langsamer ← → schneller"), &mut effekt.tempo, 0.5..=2.0, |v| {
+                        format!("{:.0} %", v * 100.0)
+                    });
+                    if let Some(was) = gruppe.staerke {
+                        g.regler(tr("Stärke"), tr(was), &mut effekt.staerke, 0.5..=1.5, |v| {
+                            format!("{:.0} %", v * 100.0)
+                        });
+                    }
+                    g.zeile("", "", 280.0, |ui| {
+                        if b::knopf(ui, tr("Vorführen"), Art::Normal).clicked() {
+                            vorfuehren = Some(vorfuehrung);
+                        }
+                        let standard = *effekt == Effekt::default();
+                        ui.add_enabled_ui(!standard, |ui| {
+                            if b::knopf(ui, tr("Standard"), Art::Normal)
+                                .on_hover_text(tr("So wie es immer war"))
+                                .clicked()
+                            {
+                                *effekt = Effekt::default();
+                                vorfuehren = Some(vorfuehrung);
+                            }
+                        });
+                    });
                 });
-            });
-        }
+            }
+        });
 
         // ── Zurücksetzen ────────────────────────────────────
-        ui.add_space(A1);
         let an = &mut self.config.allgemein.animationen;
-        let alles_standard = an.ist_standard();
+        // Die Formen haben ihren Platz auf der Seite "Allgemein" → hier nicht mit zurücksetzen
+        let standard = Animationen { trennlinie: an.trennlinie, punkt: an.punkt, ..Default::default() };
+        let alles_standard = *an == standard;
         b::gruppe(ui, "", |g| {
-            g.zeile(tr("Alles zurücksetzen"), tr("Alle Animationen und Formen wieder wie am Anfang"), 130.0, |ui| {
+            g.zeile(tr("Alles zurücksetzen"), tr("Alle Animationen wieder wie am Anfang"), 130.0, |ui| {
                 ui.add_enabled_ui(!alles_standard, |ui| {
                     if b::knopf(ui, tr("Zurücksetzen"), Art::Gefahr).clicked() {
-                        *an = Animationen::default();
+                        *an = standard;
                     }
                 });
             });
@@ -204,11 +210,7 @@ pub(super) fn form_kacheln(
         let h = b::hover_anim(ui.ctx(), a.id, a.hovered());
         let p = ui.painter();
         let feld = Rect::from_min_size(r.min, Vec2::new(r.width(), 46.0));
-        p.rect_filled(
-            feld,
-            CornerRadius::same(t::R_MITTEL),
-            t::mische(Color32::from_rgb(44, 56, 104), Color32::WHITE, 0.04 * h),
-        );
+        p.rect_filled(feld, CornerRadius::same(t::R_MITTEL), t::mische(t::KACHEL_GRUND, Color32::WHITE, 0.04 * h));
         bild(p, feld, k as u8);
         let rand = if an { t::akzent() } else { t::mische(t::linie(), t::text_3(), h) };
         p.rect_stroke(

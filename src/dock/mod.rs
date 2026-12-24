@@ -19,6 +19,7 @@
 // Die Teile des Docks (je eine Datei im Ordner dock/)
 mod ablegen; // Drag & Drop von außen: Dateien/Programme aus dem Explorer (oder anderen Docks) ablegen.
 mod ereignisse; // Die Fenster-Prozeduren: hier kommen alle Windows-Nachrichten an.
+mod geloescht; // Programme erkennen, die es nicht mehr gibt → Icon zerfällt in Pixel.
 mod malen; // Ein Bild vom Dock malen: Icons anordnen, Animationen, Hintergrund, Trennlinien, Puffer.
 mod maus; // Maus im Dock: Drüberfahren, Klicken, Icons umsortieren, Docks verschieben, Loslassen.
 mod menues; // Rechtsklick-Menüs: Dock-Menü und Tray-Menü.
@@ -34,10 +35,13 @@ use ereignisse::*;
 use malen::*;
 // Die Live-Vorschau im Einstellungsfenster malt mit genau denselben Bausteinen wie das Dock
 pub(crate) use malen::{male_glanz, male_laeuft, male_leer_plus, male_trenner};
+pub use maus::nummer_name;
 use maus::*;
 use menues::*;
+pub use sichtbar::nummern_zeigen;
 use sichtbar::*;
 use starten::*;
+pub(crate) use starten::{kopie_von, original_oder_kopie};
 
 use crate::ablage::{self, Gezogen};
 use crate::anim::{self, Feder};
@@ -46,6 +50,7 @@ use crate::effekte::{self, Animationen, Verformung};
 use crate::icons::{self, Icon};
 use crate::laufend::{self, Ziel};
 use crate::render::{maus_verlassen_melden, Bild, Farbe, Leinwand, Rechteck, WM_MOUSELEAVE};
+use crate::schrift::TextMaske;
 use crate::tipp::{self, Tipp};
 use crate::{einstellungen, lage, tray};
 use std::cell::{Cell, RefCell};
@@ -63,9 +68,7 @@ use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, ReleaseCapture, SetCapture, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
-};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, ReleaseCapture, SetCapture, UnregisterHotKey};
 use windows_sys::Win32::UI::Shell::{
     DragAcceptFiles, DragFinish, DragQueryPoint, SHAppBarMessage, ShellExecuteW, ABM_NEW, ABM_REMOVE,
     ABN_FULLSCREENAPP, APPBARDATA, HDROP,
@@ -86,6 +89,8 @@ pub const WM_TRAY: u32 = WM_APP + 2;
 pub const WM_PLATZ: u32 = WM_APP + 4;
 /// Eigene Nachricht von Windows: "Vollbild-App gestartet/beendet" (wie bei der Taskleiste)
 const WM_APPBAR: u32 = WM_APP + 3;
+/// Vom Zahlenfenster (nummer.rs): fertig — in `w` steht die Nummer der App, 0 = abgebrochen
+pub const WM_NUMMER: u32 = WM_APP + 7;
 /// Timer: "Laufende Apps neu prüfen" (kurz nach einem Fenster-Ereignis)
 const TIMER_LAUFEND: usize = 7;
 /// Timer (am Dock-Fenster): "Ist die Maus noch da?" — nur bei Automatisch ausblenden
@@ -137,13 +142,15 @@ struct DockApp {
     nochmal: u8,                      // so oft nach diesem Hüpfen noch einmal (Aufmerksamkeit)
     aufmerksam_seit: Option<Instant>, // zuletzt wegen Aufmerksamkeit gehüpft
     wird_entfernt: bool,
-    rect: Option<Rechteck>, // wo es zuletzt gemalt wurde (Dock-Koordinaten u/w)
+    nummer: Option<(usize, TextMaske)>, // für "App per Nummer starten" — gemalt nur, solange das offen ist
+    rect: Option<Rechteck>,             // wo es zuletzt gemalt wurde (Dock-Koordinaten u/w)
 
     ziel: Ziel,           // woran wir erkennen, ob die App läuft
     ist_ordner: bool,     // gemerkt, damit nicht jede Mausbewegung die Platte fragt
     laeuft: bool,         // läuft sie gerade?
     fenster: u8,          // so viele Fenster hat sie offen (höchstens 3)
     minimiert: bool,      // alle ihre Fenster sind minimiert
+    geloescht: bool,      // Programm gibt es nicht mehr → Icon zerfällt (geloescht.rs)
     hdr_an: Option<bool>, // HDR-Schalter: zuletzt gezeigter Stand
     punkt: Feder,         // Punkt unter dem Icon (0 = weg, 1 = da)
 
@@ -159,6 +166,7 @@ impl DockApp {
     fn neu(eintrag: AppEintrag, vorlage: Option<Icon>, sichtbar: bool) -> Self {
         let eintrag_pfad = eintrag.pfad.clone();
         bald_pruefen(); // läuft die neue App vielleicht schon? → gleich nachsehen
+        geloescht::bald_wieder();
         DockApp {
             eintrag,
             gross: vorlage,
@@ -172,12 +180,14 @@ impl DockApp {
             nochmal: 0,
             aufmerksam_seit: None,
             wird_entfernt: false,
+            nummer: None,
             rect: None,
             ziel: laufend::ziel_von(&eintrag_pfad),
             ist_ordner: Path::new(&eintrag_pfad).is_dir(),
             laeuft: false,
             fenster: 0,
             minimiert: false,
+            geloescht: false,
             hdr_an: None,
             punkt: Feder::neu(0.0),
             hoch: Feder::neu(0.0),
@@ -286,6 +296,7 @@ struct Dock {
     weg_ab: Option<Instant>,              // ... seit wann die Maus nicht mehr am Dock ist
     am_rand_seit: Option<Instant>,        // ... seit wann die Maus am Rand-Streifen wartet
     pfeile_an: bool,                      // Pfeiltasten gerade abgefangen (Maus auf laufender App)
+    nummern: Option<String>,              // "App per Nummer" ist offen → Nummern über den Icons (Text = bisher getippt)
     vorschau_sofort: bool,                // Fenster-Wahl läuft → Vorschau gleich zeigen
     vorschau_pause: Option<usize>, // nach einer Fenster-Wahl: Vorschau dieser App erst wieder, wenn die Maus weg war
     hover_seit: Option<(usize, Instant)>, // seit wann die Maus auf welchem Icon ruht
@@ -518,23 +529,9 @@ pub fn starte() -> Result<(), String> {
         SetTimer(steuer, TIMER_UPDATE, 5_000, None);
         // Icons kommen beim Start aus dem Zwischenspeicher. Nach 30 s werden alte aufgefrischt.
         SetTimer(steuer, TIMER_ICONS, 30_000, None);
+        geloescht::nachsehen();
     }
     Ok(())
-}
-
-/// Tastenkürzel Strg + Alt + D an- oder abmelden (blendet alle Docks ein/aus).
-/// (Win + Alt + D ist unter Windows 11 schon für den Kalender belegt.)
-fn tastenkuerzel_anwenden(an: bool) {
-    let steuer = STEUER.with(|s| s.get());
-    if steuer.is_null() {
-        return;
-    }
-    unsafe {
-        UnregisterHotKey(steuer, 1);
-        if an && RegisterHotKey(steuer, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'D' as u32) == 0 {
-            eprintln!("Tastenkürzel Strg+Alt+D ist schon von einem anderen Programm belegt");
-        }
-    }
 }
 
 /// Rechtsklick-Menüs (Tray + Dock) im dunklen Windows-Design.
@@ -627,7 +624,7 @@ fn config_neu_laden(erster_start: bool) {
         if !z.allgemein.vollbild_ausblenden {
             z.vollbild = None;
         }
-        tastenkuerzel_anwenden(z.allgemein.tastenkuerzel);
+        crate::kuerzel::anwenden(STEUER.with(|s| s.get()), &z.allgemein);
 
         for dc in config.docks {
             let mut dock = match alte_docks.iter().position(|d| d.id == dc.id) {
@@ -669,6 +666,7 @@ fn config_neu_laden(erster_start: bool) {
                         weg_ab: None,
                         am_rand_seit: None,
                         pfeile_an: false,
+                        nummern: None,
                         vorschau_sofort: false,
                         vorschau_pause: None,
                         ablage: None,
@@ -913,7 +911,11 @@ fn icons_skalieren(dock: &mut Dock, g: f32) {
         if app.eintrag.ist_trenner() {
             continue;
         }
-        let vorlage = icons::lade_fuer(&app.eintrag).or_else(|| app.gross.take());
+        let vorlage = if app.geloescht {
+            Some(icons::zerfallen(&icons::lade_fuer(&app.eintrag).unwrap_or_else(icons::platzhalter)))
+        } else {
+            icons::lade_fuer(&app.eintrag).or_else(|| app.gross.take())
+        };
         match vorlage {
             Some(vorlage) => {
                 app.gross = Some(icons::verkleinern(&vorlage, ziel_gross));
@@ -980,9 +982,14 @@ pub fn oeffne_einstellungen() {
             return;
         }
     }
+    fenster_starten(&["--einstellungen"]);
+}
+
+/// Eins unserer Fenster öffnen (jedes ist ein eigener Prozess von quiver.exe)
+pub fn fenster_starten(argumente: &[&str]) {
     if let Ok(exe) = std::env::current_exe() {
-        if let Err(fehler) = std::process::Command::new(exe).arg("--einstellungen").spawn() {
-            eprintln!("Einstellungen konnten nicht geöffnet werden: {fehler}");
+        if let Err(fehler) = std::process::Command::new(exe).args(argumente).spawn() {
+            eprintln!("Fenster konnte nicht geöffnet werden: {fehler}");
         }
     }
 }

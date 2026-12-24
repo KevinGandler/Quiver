@@ -1012,28 +1012,26 @@ fn infoecke(p: &egui::Painter, rahmen: Rect, dock_flaeche: Rect, config: &Config
         .iter()
         .map(|z| p.layout_no_wrap(z.to_string(), schrift.clone(), Color32::WHITE).size().x)
         .fold(0.0, f32::max);
-    let gesamt = Vec2::new(karte_b + 10.0 + text_b + 20.0, karte_h + 14.0);
+    let voll = Vec2::new(karte_b + 10.0 + text_b + 20.0, karte_h + 14.0);
 
     // In die Ecke, die das Dock frei lässt
     let rand = 8.0;
     // Erste Ecke (oben links, oben rechts, unten links, unten rechts), die das Dock nicht
     // überdeckt — feste Reihenfolge, damit die Ecke beim Regler-Ziehen nicht hin und her springt.
-    // Überdeckt jede das Dock, nimmt sie die, die am weitesten weg ist.
-    let ecken = [
-        rahmen.left_top() + Vec2::new(rand, rand),
-        Pos2::new(rahmen.right() - rand - gesamt.x, rahmen.top() + rand),
-        Pos2::new(rahmen.left() + rand, rahmen.bottom() - rand - gesamt.y),
-        Pos2::new(rahmen.right() - rand - gesamt.x, rahmen.bottom() - rand - gesamt.y),
-    ];
-    let frei = |ecke: &Pos2| !Rect::from_min_size(*ecke, gesamt).expand(4.0).intersects(dock_flaeche);
-    let weite = |ecke: &Pos2| Rect::from_min_size(*ecke, gesamt).center().distance(dock_flaeche.center());
-    let ecke = ecken
-        .iter()
-        .copied()
-        .find(frei)
-        .or_else(|| ecken.iter().copied().max_by(|a, b| weite(a).total_cmp(&weite(b))))
-        .unwrap_or(rahmen.min);
-    let kasten = Rect::from_min_size(ecke, gesamt);
+    // Kein Platz? Dann ohne Text — und wenn auch das nicht geht, gar nicht (das Dock ist wichtiger).
+    let ecke_fuer = |gesamt: Vec2| {
+        [
+            rahmen.left_top() + Vec2::new(rand, rand),
+            Pos2::new(rahmen.right() - rand - gesamt.x, rahmen.top() + rand),
+            Pos2::new(rahmen.left() + rand, rahmen.bottom() - rand - gesamt.y),
+            Pos2::new(rahmen.right() - rand - gesamt.x, rahmen.bottom() - rand - gesamt.y),
+        ]
+        .into_iter()
+        .map(|ecke| Rect::from_min_size(ecke, gesamt))
+        .find(|r| !r.expand(4.0).intersects(dock_flaeche))
+    };
+    let klein = Vec2::new(karte_b, karte_h) + Vec2::splat(14.0);
+    let Some(kasten) = ecke_fuer(voll).or_else(|| ecke_fuer(klein)) else { return };
     p.rect_filled(kasten, CornerRadius::same(t::R_MITTEL), Color32::from_black_alpha(90));
 
     // Mini-Bildschirm mit allen eingeschalteten Docks darauf
@@ -1062,6 +1060,9 @@ fn infoecke(p: &egui::Painter, rahmen: Rect, dock_flaeche: Rect, config: &Config
         p.rect_filled(mini.intersect(karte.shrink(1.0)), CornerRadius::same(1), farbe);
     }
 
+    if kasten.width() < voll.x {
+        return;
+    }
     let x = karte.right() + 10.0;
     p.text(
         Pos2::new(x, karte.center().y - 7.0),

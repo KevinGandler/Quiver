@@ -89,8 +89,8 @@ const QUIVER: Farben = Farben {
     steuer: Color32::from_rgb(44, 46, 57),
     steuer_hover: Color32::from_rgb(56, 59, 72),
     text: Color32::from_rgb(236, 237, 241),
-    text_2: Color32::from_rgb(150, 154, 168),
-    text_3: Color32::from_rgb(100, 104, 118),
+    text_2: Color32::from_rgb(162, 166, 180),
+    text_3: Color32::from_rgb(124, 128, 143),
     akzent: Color32::from_rgb(94, 129, 255),
     verlauf_a: Color32::from_rgb(94, 129, 255),
     verlauf_b: Color32::from_rgb(94, 129, 255),
@@ -185,18 +185,20 @@ fn farben_fuer(d: &Design) -> Farben {
 }
 
 /// Aus 5 Grundfarben alle anderen berechnen. Lesbarkeit geht vor: Schrift wird notfalls
-/// heller/dunkler gemacht, bis der Kontrast reicht (4,5 : 1, ganz leise Texte 3 : 1).
+/// heller/dunkler gemacht, bis der Kontrast reicht (4,5 : 1, Erklärungen etwas mehr).
 fn ableiten(s: &Farbsatz) -> Farben {
     let (fenster, flaeche) = (rgb(s.hintergrund), rgb(s.flaeche));
     let (verlauf_a, verlauf_b) = (rgb(s.akzent), rgb(s.akzent_2));
     let hell = helligkeit(flaeche) > 0.18;
     let text = lesbar(lesbar(rgb(s.text), flaeche, 4.5), fenster, 4.5);
     let stufe = |dunkel: f32, in_hell: f32| mische(flaeche, text, if hell { in_hell } else { dunkel });
-    // Schrift auf dem Verlauf muss an beiden Enden lesbar sein → weiß oder fast schwarz
+    // Schrift auf dem Verlauf: weiß, wenn das an beiden Enden lesbar ist — sonst das Bessere von
+    // weiß und fast schwarz
     let dunkle_schrift = mische(verlauf_a, Color32::BLACK, 0.88);
     let schlechtestes = |f| kontrast(f, verlauf_a).min(kontrast(f, verlauf_b));
+    let weiss = schlechtestes(Color32::WHITE);
     let auf_akzent =
-        if schlechtestes(Color32::WHITE) >= schlechtestes(dunkle_schrift) { Color32::WHITE } else { dunkle_schrift };
+        if weiss >= 3.0 || weiss >= schlechtestes(dunkle_schrift) { Color32::WHITE } else { dunkle_schrift };
     // Auf reinem Schwarz leuchtet es dezenter
     let (ga, gb) = match (hell, helligkeit(fenster) < 0.002) {
         (true, _) => (0.20, 0.15),
@@ -216,8 +218,8 @@ fn ableiten(s: &Farbsatz) -> Farben {
         steuer: stufe(0.12, 0.13),
         steuer_hover: stufe(0.18, 0.21),
         text,
-        text_2: lesbar(mische(text, flaeche, 0.38), flaeche, 4.5),
-        text_3: lesbar(mische(text, flaeche, 0.6), flaeche, 3.0),
+        text_2: lesbar(mische(text, flaeche, 0.33), flaeche, 5.5),
+        text_3: lesbar(lesbar(mische(text, flaeche, 0.6), flaeche, 4.5), fenster, 4.5),
         akzent: lesbar(verlauf_a, flaeche, 4.5),
         verlauf_a,
         verlauf_b,
@@ -258,6 +260,17 @@ pub fn hell() -> bool {
 /// Fläche einer Gruppe — lässt das Leuchten im Hintergrund leicht durch
 pub fn karte() -> Color32 {
     mit_glanz(flaeche(), if hell() { 0.9 } else { 0.82 })
+}
+
+/// Knopf eines eingeschalteten Schalters: weiß wie beim Regler — außer auf sehr hellen
+/// Verläufen (Gold, Ice …), da wäre er kaum zu sehen
+pub fn schalter_knopf(f: &Farben) -> Color32 {
+    let weiss = kontrast(Color32::WHITE, f.verlauf_a).min(kontrast(Color32::WHITE, f.verlauf_b));
+    if weiss >= 2.5 {
+        Color32::WHITE
+    } else {
+        f.auf_akzent
+    }
 }
 
 /// Navigation links — lässt das Leuchten stärker durch
@@ -330,25 +343,31 @@ pub fn farbton_leiste(p: &egui::Painter, rect: Rect, rund: impl Into<CornerRadiu
 
 /// Fensterhintergrund mit dem Leuchten in zwei Ecken
 pub fn hintergrund(p: &egui::Painter, rect: Rect, rund: impl Into<CornerRadius>, f: &Farben) {
+    let rund = rund.into();
     if f.glanz_a == Color32::TRANSPARENT {
         p.rect_filled(rect, rund, f.fenster);
         return;
     }
-    const B: usize = 48;
-    const H: usize = 36;
-    // Klein gerechnet und groß gezogen: weiche Übergänge ohne sichtbare Stufen
-    let tex = textur(p.ctx(), egui::Id::unique(("hintergrund", f)), [B, H], || {
-        let schein = |x: f32, y: f32| (1.0 - x.hypot(y)).clamp(0.0, 1.0).powf(1.4);
-        (0..B * H)
-            .map(|i| {
-                let (x, y) = ((i % B) as f32 / (B - 1) as f32, (i / B) as f32 / (H - 1) as f32);
-                let grund = f.fenster.blend(f.glanz_a.gamma_multiply(schein(x / 0.62, y / 0.75)));
-                grund.blend(f.glanz_b.gamma_multiply(schein((1.0 - x) / 0.65, (1.0 - y) / 0.8)))
-            })
-            .collect()
-    });
-    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    p.add(RectShape::filled(rect, rund, Color32::WHITE).with_texture(tex, uv));
+    p.rect_filled(rect, rund, f.fenster);
+    // Der Schein ist ein weißer Verlauf über den vollen Bereich 0–255 und wird erst von der
+    // Grafikkarte eingefärbt → keine sichtbaren Stufen, und ein Bild reicht für alle Designs
+    const N: usize = 64;
+    let schein = |name: &str, mitte: [f32; 2], weite: [f32; 2], farbe: Color32| {
+        let tex = textur(p.ctx(), egui::Id::unique(("schein", name)), [N, N], || {
+            (0..N * N)
+                .map(|i| {
+                    let (x, y) = ((i % N) as f32 / (N - 1) as f32, (i / N) as f32 / (N - 1) as f32);
+                    let weg = ((x - mitte[0]) / weite[0]).hypot((y - mitte[1]) / weite[1]);
+                    let s = (255.0 * (1.0 - weg).clamp(0.0, 1.0).powf(1.4)).round() as u8;
+                    Color32::from_rgba_premultiplied(s, s, s, s)
+                })
+                .collect()
+        });
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        p.add(RectShape::filled(rect, rund, farbe).with_texture(tex, uv));
+    };
+    schein("a", [0.0, 0.0], [0.62, 0.75], f.glanz_a);
+    schein("b", [1.0, 1.0], [0.65, 0.8], f.glanz_b);
 }
 
 /// Die gerade gültigen Farben
@@ -406,6 +425,8 @@ pub const LEISTE_BREIT: f32 = 232.0; // Navigation mit Text
 pub const LEISTE_SCHMAL: f32 = 60.0; // Navigation nur mit Symbolen
 pub const UMBRUCH_LEISTE: f32 = 900.0; // schmaler als das → Navigation klappt zu Symbolen ein
 pub const INHALT_MAX: f32 = 760.0; // breiter wird der Inhalt nie (bleibt gut lesbar)
+/// Hinter den kleinen Bildern in Kacheln (Looks, Formen, Animationen): Schiefergrau wie die Vorschau
+pub const KACHEL_GRUND: Color32 = Color32::from_rgb(46, 52, 68);
 pub const ZEILE_HOEHE: f32 = 52.0; // Mindesthöhe einer Einstellungszeile
 pub const NAV_HOEHE: f32 = 34.0; // Höhe eines Navigationseintrags
 pub const KNOPF_HOEHE: f32 = 30.0;
@@ -546,7 +567,8 @@ pub fn stil_setzen(ctx: &egui::Context, design: &Design) {
     s.scroll = egui::style::ScrollStyle::thin();
     s.scroll.bar_width = 6.0;
     s.scroll.floating = true;
-    // Keine Rille hinter dem Rollbalken (sie wäre auf dem Leuchten als Strich zu sehen)
+    s.scroll.floating_allocated_width = 0.0; // sonst wird der Inhalt beim Rollen schmaler
+                                             // Keine Rille hinter dem Rollbalken (sie wäre auf dem Leuchten als Strich zu sehen)
     s.scroll.dormant_background_opacity = 0.0;
     s.scroll.active_background_opacity = 0.0;
     s.scroll.interact_background_opacity = 0.0;
@@ -615,6 +637,7 @@ mod tests {
             let k = |a, b| kontrast(a, b);
             assert!(k(f.text, f.flaeche) >= 4.5 && k(f.text, f.fenster) >= 4.5, "{}: Text", v.name);
             assert!(k(f.text_2, f.flaeche) >= 4.5, "{}: Erklärungen", v.name);
+            assert!(k(f.text_3, f.flaeche) >= 4.5 && k(f.text_3, f.fenster) >= 4.5, "{}: leise", v.name);
             assert!(k(f.akzent, f.flaeche) >= 4.5, "{}: Akzent", v.name);
             // Schrift auf Knöpfen, an beiden Enden des Verlaufs
             let knopf = k(f.auf_akzent, f.verlauf_a).min(k(f.auf_akzent, f.verlauf_b));

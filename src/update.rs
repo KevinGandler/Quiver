@@ -30,6 +30,7 @@ pub struct NeueVersion {
     pub link: String,          // Download-Seite
     pub datei: Option<String>, // direkter Download-Link zur quiver.exe (ohne Installer)
     pub setup: Option<String>, // direkter Download-Link zum Installer QuiverSetup.exe
+    summen: Option<String>,    // Link zu SHA256SUMS.txt (Prüfsummen der beiden, legt GitHub beim Bauen dazu)
 }
 
 static GEFUNDEN: Mutex<Option<NeueVersion>> = Mutex::new(None);
@@ -211,16 +212,17 @@ fn auswerten(json: &str) -> Option<NeueVersion> {
             let rest = json[i + 22..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
             Some(rest[..rest.find('"')?].to_string())
         })
-        .filter(|u| u.to_lowercase().starts_with(&erlaubt) && u.to_lowercase().ends_with(".exe"))
+        .filter(|u| u.to_lowercase().starts_with(&erlaubt))
         .collect();
     let name = |u: &String| u.rsplit('/').next().unwrap_or("").to_lowercase();
-    let setup = dateien.iter().find(|u| name(u).contains("setup")).cloned();
+    let setup = dateien.iter().find(|u| name(u).contains("setup") && name(u).ends_with(".exe")).cloned();
     let datei = dateien.iter().find(|u| name(u) == "quiver.exe").cloned();
-    Some(NeueVersion { version, link, datei, setup })
+    let summen = dateien.iter().find(|u| name(u) == "sha256sums.txt").cloned();
+    Some(NeueVersion { version, link, datei, setup, summen })
 }
 
 /// Ist Version `a` neuer als `b`? ("0.14.0" > "0.13.2", "1.0" > "0.99")
-fn ist_neuer(a: &str, b: &str) -> bool {
+pub fn ist_neuer(a: &str, b: &str) -> bool {
     let zahlen = |v: &str| -> Vec<u32> { v.split(['.', '-', '+']).map_while(|t| t.parse().ok()).collect() };
     let (mut za, mut zb) = (zahlen(a), zahlen(b));
     let n = za.len().max(zb.len());
@@ -247,30 +249,51 @@ pub fn ist_installiert() -> bool {
 /// Gibt es irgendwo eine installierte Kopie? (Dann soll z. B. eine Test-Version aus
 /// "target\release" nicht den Autostart oder den Apps-Eintrag auf sich umbiegen.)
 pub fn installierte_kopie_vorhanden() -> bool {
-    use windows_sys::Win32::System::Registry::{
-        RegCloseKey, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
-    };
-    let pfad = crate::icons::breit(
-        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{2E1DD8B0-F4AC-49BD-B785-14E6D43295C3}_is1",
-    );
-    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().any(|wurzel| unsafe {
-        let mut schluessel: HKEY = null_mut();
-        let ok = RegOpenKeyExW(wurzel, pfad.as_ptr(), 0, KEY_READ, &mut schluessel) == 0;
-        if ok {
-            RegCloseKey(schluessel);
-        }
-        ok
-    })
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    installiert_in(HKEY_CURRENT_USER).is_some() || installiert_in(HKEY_LOCAL_MACHINE).is_some()
 }
 
-/// Liegt Quiver im (geschützten) Programme-Ordner? Dann braucht der Installer Admin-Rechte.
-fn im_programme_ordner() -> bool {
-    let Ok(exe) = std::env::current_exe() else { return false };
-    let exe = exe.display().to_string().to_lowercase();
-    ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"]
-        .iter()
-        .filter_map(|v| std::env::var(v).ok())
-        .any(|ordner| !ordner.is_empty() && exe.starts_with(&ordner.to_lowercase()))
+/// Ordner der installierten Kopie laut Installer: HKEY_CURRENT_USER = "nur für mich",
+/// HKEY_LOCAL_MACHINE = "für alle Benutzer". None = so nicht installiert.
+fn installiert_in(wurzel: windows_sys::Win32::System::Registry::HKEY) -> Option<String> {
+    registry_text(
+        wurzel,
+        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{2E1DD8B0-F4AC-49BD-B785-14E6D43295C3}_is1",
+        "InstallLocation",
+    )
+}
+
+/// Einen Text (REG_SZ) aus der Registry lesen
+pub fn registry_text(
+    wurzel: windows_sys::Win32::System::Registry::HKEY,
+    schluessel: &str,
+    wert: &str,
+) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_SZ};
+    let (s, w) = (crate::icons::breit(schluessel), crate::icons::breit(wert));
+    let mut puffer = [0u16; 1024];
+    let mut bytes = std::mem::size_of_val(&puffer) as u32;
+    let ok = unsafe {
+        RegGetValueW(
+            wurzel,
+            s.as_ptr(),
+            w.as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            puffer.as_mut_ptr() as *mut c_void,
+            &mut bytes,
+        )
+    };
+    let laenge = puffer.iter().position(|&z| z == 0).unwrap_or(puffer.len());
+    (ok == 0).then(|| String::from_utf16_lossy(&puffer[..laenge]))
+}
+
+/// Muss das Update "nur für mich" installieren? Der Installer behandelt die beiden Arten als zwei
+/// getrennte Programme — die falsche Art gäbe eine zweite Kopie. Gibt es schon beide, zählt die,
+/// die gerade läuft (`exe_ordner`).
+fn nur_fuer_mich(fuer_mich: Option<&str>, fuer_alle: bool, exe_ordner: &str) -> bool {
+    let kurz = |p: &str| p.trim_end_matches('\\').to_lowercase();
+    fuer_mich.is_some_and(|ordner| !fuer_alle || kurz(ordner) == kurz(exe_ordner))
 }
 
 /// Hier merkt sich eine nur-EXE-Version, wo sie lag — die installierte Version löscht sie dann
@@ -283,7 +306,7 @@ fn alte_exe_vermerk() -> std::path::PathBuf {
 pub fn installieren(neu: &NeueVersion, fortschritt: impl Fn(f32)) -> Result<(), String> {
     let installiert = ist_installiert();
     if let Some(setup) = &neu.setup {
-        return mit_installer(setup, installiert, fortschritt);
+        return mit_installer(neu, setup, installiert, fortschritt);
     }
     if installiert {
         return Err(tr("Im Release ist kein Installer angehängt").into());
@@ -291,9 +314,49 @@ pub fn installieren(neu: &NeueVersion, fortschritt: impl Fn(f32)) -> Result<(), 
     exe_austauschen(neu, fortschritt)
 }
 
-/// Neuen Installer herunterladen und unsichtbar ausführen
-fn mit_installer(url: &str, installiert: bool, fortschritt: impl Fn(f32)) -> Result<(), String> {
+/// Herunterladen und mit der Prüfsumme aus dem Release vergleichen. Stimmt sie nicht (oder fehlt
+/// sie), wird NICHTS ausgeführt — der Download war kaputt oder jemand hat daran gedreht.
+fn holen_geprueft(neu: &NeueVersion, url: &str, fortschritt: impl Fn(f32)) -> Result<Vec<u8>, String> {
+    let summen = neu.summen.as_ref().and_then(|u| holen(u, 64 * 1024, |_| {})).ok_or(tr("Prüfsumme fehlt"))?;
+    let soll = pruefsumme_von(&String::from_utf8_lossy(&summen), url).ok_or(tr("Prüfsumme fehlt"))?;
     let daten = holen(url, 120 * 1024 * 1024, fortschritt).ok_or(tr("Download fehlgeschlagen"))?;
+    if sha256(&daten).as_deref() != Some(&soll) {
+        return Err(tr("Die Prüfsumme stimmt nicht").into());
+    }
+    Ok(daten)
+}
+
+/// Prüfsumme der Datei hinter `url` aus SHA256SUMS.txt ("<64 Hex-Zeichen>  <Name>" pro Zeile)
+fn pruefsumme_von(summen: &str, url: &str) -> Option<String> {
+    let datei = url.rsplit('/').next()?;
+    summen.lines().find_map(|zeile| {
+        let (summe, name) = zeile.trim_start_matches('\u{feff}').split_once(char::is_whitespace)?;
+        let gueltig = summe.len() == 64 && summe.bytes().all(|z| z.is_ascii_hexdigit());
+        (gueltig && name.trim().trim_start_matches('*').eq_ignore_ascii_case(datei)).then(|| summe.to_lowercase())
+    })
+}
+
+/// SHA-256 als Hex-Text (rechnet Windows aus)
+fn sha256(daten: &[u8]) -> Option<String> {
+    use windows_sys::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
+    let mut summe = [0u8; 32];
+    let ok = unsafe {
+        BCryptHash(
+            BCRYPT_SHA256_ALG_HANDLE,
+            null(),
+            0,
+            daten.as_ptr(),
+            u32::try_from(daten.len()).ok()?,
+            summe.as_mut_ptr(),
+            32,
+        )
+    };
+    (ok == 0).then(|| summe.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Neuen Installer herunterladen und unsichtbar ausführen
+fn mit_installer(neu: &NeueVersion, url: &str, installiert: bool, fortschritt: impl Fn(f32)) -> Result<(), String> {
+    let daten = holen_geprueft(neu, url, fortschritt)?;
     if daten.len() < 100 * 1024 || !daten.starts_with(b"MZ") {
         return Err(tr("Der heruntergeladene Installer ist ungültig").into());
     }
@@ -308,7 +371,15 @@ fn mit_installer(url: &str, installiert: bool, fortschritt: impl Fn(f32)) -> Res
     }
     // Wie bisher installiert: "nur für mich" bleibt so. Sonst (und beim Umstieg von der reinen
     // EXE) in den Programme-Ordner — dafür fragt Windows einmal nach Admin-Rechten.
-    let modus = if installiert && !im_programme_ordner() { "/CURRENTUSER" } else { "/ALLUSERS" };
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    let ordner = std::env::current_exe().ok().and_then(|e| e.parent().map(|o| o.display().to_string()));
+    let fuer_alle = installiert_in(HKEY_LOCAL_MACHINE).is_some();
+    let fuer_mich = installiert_in(HKEY_CURRENT_USER);
+    let modus = if installiert && nur_fuer_mich(fuer_mich.as_deref(), fuer_alle, &ordner.unwrap_or_default()) {
+        "/CURRENTUSER"
+    } else {
+        "/ALLUSERS"
+    };
     std::process::Command::new(&setup)
         .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", modus])
         .spawn()
@@ -323,7 +394,7 @@ fn exe_austauschen(neu: &NeueVersion, fortschritt: impl Fn(f32)) -> Result<(), S
     let neu_datei = exe.with_extension("exe.neu");
     let alt_datei = exe.with_extension("exe.alt");
 
-    let daten = holen(url, 80 * 1024 * 1024, fortschritt).ok_or(tr("Download fehlgeschlagen"))?;
+    let daten = holen_geprueft(neu, url, fortschritt)?;
     // Ein Windows-Programm beginnt immer mit "MZ" — sonst ist etwas schiefgelaufen
     if daten.len() < 100 * 1024 || !daten.starts_with(b"MZ") {
         return Err(tr("Die heruntergeladene Datei ist kein gültiges Programm").into());
@@ -352,7 +423,7 @@ pub fn zum_installer_umsteigen() -> bool {
     }
     let Some(neueste) = github_fragen().and_then(|a| auswerten(&a)) else { return false };
     match &neueste.setup {
-        Some(setup) => mit_installer(setup, false, |_| {}).is_ok(),
+        Some(setup) => mit_installer(&neueste, setup, false, |_| {}).is_ok(),
         None => false,
     }
 }
@@ -423,6 +494,15 @@ mod tests {
     }
 
     #[test]
+    fn update_behaelt_die_installationsart() {
+        let mein = r"C:\Users\k\AppData\Local\Programs\Quiver";
+        assert!(nur_fuer_mich(Some(mein), false, mein));
+        assert!(!nur_fuer_mich(None, true, r"E:\Programme\Quiver")); // für alle, eigener Pfad
+        assert!(nur_fuer_mich(Some(r"C:\Users\k\AppData\Local\Programs\Quiver\"), true, mein)); // beide da
+        assert!(!nur_fuer_mich(Some(mein), true, r"E:\Programme\Quiver"));
+    }
+
+    #[test]
     fn versionen() {
         assert!(ist_neuer("0.14.0", "0.13.1"));
         assert!(ist_neuer("1.0", "0.99.9"));
@@ -449,5 +529,25 @@ mod tests {
         let v2 = auswerten(j2).unwrap();
         assert!(v2.setup.as_deref().unwrap().ends_with("QuiverSetup.exe"));
         assert!(v2.datei.as_deref().unwrap().ends_with("/quiver.exe"));
+        assert!(v2.summen.is_none());
+        let v3 = auswerten(&j2.replace("QuiverSetup.exe", "SHA256SUMS.txt")).unwrap();
+        assert!(v3.summen.is_some() && v3.setup.is_none());
+    }
+
+    #[test]
+    fn pruefsummen() {
+        let (a, b) = ("A".repeat(64), "b".repeat(64));
+        let text = format!("\u{feff}{a}  quiver.exe\r\n{b}  QuiverSetup.exe\r\n");
+        assert_eq!(pruefsumme_von(&text, "https://x/v1/quiver.exe"), Some(a.to_lowercase()));
+        assert_eq!(pruefsumme_von(&text, "https://x/v1/QuiverSetup.exe"), Some(b));
+        assert_eq!(pruefsumme_von(&text, "https://x/v1/anderes.exe"), None);
+        assert_eq!(pruefsumme_von("abc  quiver.exe", "https://x/quiver.exe"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sha256_von_windows() {
+        let soll = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(sha256(b"abc").as_deref(), Some(soll));
     }
 }

@@ -600,6 +600,18 @@ pub fn startmenue_ziel(pfad: &str) -> Option<String> {
 //  Alle Apps aus dem Startmenü (für "App hinzufügen …" im Einstellungsfenster)
 // ═══════════════════════════════════════════════════════════════
 
+/// Findet Windows diese Shell-Adresse (z. B. "shell:AppsFolder\…")?
+pub fn shell_kennt(pfad: &str) -> bool {
+    use windows_sys::Win32::UI::Shell::SHParseDisplayName;
+    let breit: Vec<u16> = crate::icons::breit(pfad);
+    unsafe {
+        let mut adresse: *mut ITEMIDLIST = null_mut();
+        let ok = SHParseDisplayName(breit.as_ptr(), null_mut(), &mut adresse, 0, null_mut()) >= 0;
+        ILFree(adresse);
+        ok
+    }
+}
+
 /// Alle Apps, die das Startmenü unter "Alle Apps" zeigt — Programme UND Store-Apps.
 /// Jeder Eintrag bekommt genau den Pfad, den er auch beim Reinziehen aus dem Startmenü bekäme.
 /// Sortiert nach Name, ohne Doppelte und ohne "Deinstallieren"-Einträge. Dauert etwas

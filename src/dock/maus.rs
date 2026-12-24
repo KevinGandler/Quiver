@@ -34,6 +34,9 @@ pub(super) unsafe fn maus_bewegt(fenster: HWND, l: LPARAM) {
     if dock_verschieben(fenster, l) {
         return;
     }
+    if mit_dock(fenster, |d| !d.maus_verfolgt).unwrap_or(false) {
+        geloescht::nachsehen(); // Maus kommt aufs Dock
+    }
     maus_bewegt_im_dock(fenster, l);
     pfeile_pruefen(fenster);
 
@@ -244,10 +247,91 @@ pub(super) fn dock_verschieben(fenster: HWND, l: LPARAM) -> bool {
 pub(super) enum NachLoslassen {
     Nichts,
     Starten(String),
+    Geloescht(String),               // Programm gibt es nicht mehr → nachfragen
     Admin(String),                   // Umschalt+Klick
     Umschalten(Ziel, String),        // läuft schon → Fenster nach vorne holen / minimieren (sonst starten)
     Stapel(String, Rechteck, Kante), // Ordner: Inhalt neben dem Icon (Bildschirm-Rechteck) zeigen
     Speichern,
+}
+
+/// Was ein Klick auf App `i` auslöst (Maus oder Nummer)
+fn angeklickt(dock: &mut Dock, i: usize, wechseln: bool, als_admin: bool) -> NachLoslassen {
+    let anfang = dock.bg;
+    let (achse, kante) = (dock.achse(), dock.kante);
+    let Some(app) = dock.apps.get_mut(i) else { return NachLoslassen::Nichts };
+    let pfad = app.eintrag.pfad.clone();
+    // Ordner → als Stapel aufklappen (statt im Explorer öffnen)
+    if Path::new(&pfad).is_dir() {
+        let icon = app.rect.unwrap_or(anfang);
+        let anker = Rechteck { x: icon.x, y: anfang.y, b: icon.b, h: anfang.h };
+        return NachLoslassen::Stapel(pfad, achse.zu_bildschirm(anker), kante);
+    }
+    if app.geloescht {
+        return NachLoslassen::Geloescht(pfad);
+    }
+    // Umschalt+Klick: als Administrator starten
+    if als_admin {
+        app.huepfen = Some(Instant::now());
+        return NachLoslassen::Admin(pfad);
+    }
+    // Läuft schon? Dann (wie die Taskleiste) zum Fenster wechseln statt neu zu starten
+    if wechseln && app.laeuft {
+        return NachLoslassen::Umschalten(app.ziel.clone(), pfad);
+    }
+    app.huepfen = Some(Instant::now());
+    NachLoslassen::Starten(pfad)
+}
+
+/// Tastenkürzel "App per Nummer starten": Nummern über die Icons, dazu das kleine Zahlenfenster.
+/// Gezählt wird durch alle eingeschalteten Docks, in der Reihenfolge der Einstellungen.
+pub(super) fn app_per_nummer() {
+    if crate::nummer::schliessen() {
+        return; // war schon offen
+    }
+    nummern_zeigen(Some("")); // zuerst — holt auch versteckte Docks her
+    let anzahl = mit_zustand(|z| {
+        let mut n = 0;
+        for dock in z.docks.iter_mut() {
+            let schrift = (dock.groesse.wert * 0.28).clamp(11.0 * dock.skalierung, 26.0 * dock.skalierung);
+            for app in dock.apps.iter_mut() {
+                let zaehlt = dock.zeigen && !app.eintrag.ist_trenner() && !app.wird_entfernt;
+                app.nummer = zaehlt.then(|| {
+                    n += 1;
+                    (n, crate::schrift::maske(&n.to_string(), schrift, 700))
+                });
+            }
+        }
+        n
+    });
+    if anzahl.unwrap_or(0) == 0 || !crate::nummer::oeffnen(&stil_fuer(None), STEUER.with(|s| s.get())) {
+        nummern_zeigen(None);
+    }
+}
+
+/// Wie heißt App Nummer `n`? (None = so viele gibt es nicht)
+pub fn nummer_name(n: usize) -> Option<String> {
+    mit_zustand(|z| z.docks.iter().find_map(|d| d.apps.get(nummer_stelle(d, n)?).map(|a| a.eintrag.name.clone())))
+        .flatten()
+}
+
+fn nummer_stelle(dock: &Dock, n: usize) -> Option<usize> {
+    dock.apps.iter().position(|a| a.nummer.as_ref().is_some_and(|(k, _)| *k == n))
+}
+
+/// Zahlenfenster ist zu: Nummern weg und App `n` starten — genau wie ein Klick (0 = abgebrochen)
+pub(super) unsafe fn nummer_fertig(n: usize) {
+    nummern_zeigen(None);
+    let gewaehlt = mit_zustand(|z| {
+        let wechseln = z.allgemein.fenster_wechseln;
+        z.docks.iter_mut().find_map(|dock| {
+            let k = nummer_stelle(dock, n)?;
+            dock.wecken();
+            Some((dock.fenster, angeklickt(dock, k, wechseln, false)))
+        })
+    });
+    if let Some((fenster, aktion)) = gewaehlt.flatten() {
+        ausfuehren(fenster, Some(aktion));
+    }
 }
 
 pub(super) unsafe fn maus_losgelassen(fenster: HWND, l: LPARAM) {
@@ -274,27 +358,10 @@ pub(super) unsafe fn maus_losgelassen(fenster: HWND, l: LPARAM) {
             let g = dock.groesse.wert;
             let bg_anfang = dock.bg.y;
             let als_admin = dock.e.maus_extras && umschalt_gedrueckt();
-            let Some(app) = dock.apps.get_mut(zieh.index) else { return NachLoslassen::Nichts };
+            let Some(app) = dock.apps.get(zieh.index) else { return NachLoslassen::Nichts };
             let Some(r) = app.rect.map(|r| r.vergroessert(g * 0.2)) else { return NachLoslassen::Nichts };
             if !app.eintrag.ist_trenner() && u >= r.x && u < r.x + r.b && w >= bg_anfang && w < r.y + r.h {
-                let pfad = app.eintrag.pfad.clone();
-                // Ordner → als Stapel aufklappen (statt im Explorer öffnen)
-                if Path::new(&pfad).is_dir() {
-                    let icon = app.rect.unwrap_or(r);
-                    let anker = Rechteck { x: icon.x, y: dock.bg.y, b: icon.b, h: dock.bg.h };
-                    return NachLoslassen::Stapel(pfad, dock.achse().zu_bildschirm(anker), dock.kante);
-                }
-                // Umschalt+Klick: als Administrator starten
-                if als_admin {
-                    app.huepfen = Some(Instant::now());
-                    return NachLoslassen::Admin(pfad);
-                }
-                // Läuft schon? Dann (wie die Taskleiste) zum Fenster wechseln statt neu zu starten
-                if wechseln && app.laeuft {
-                    return NachLoslassen::Umschalten(app.ziel.clone(), pfad);
-                }
-                app.huepfen = Some(Instant::now());
-                return NachLoslassen::Starten(pfad);
+                return angeklickt(dock, zieh.index, wechseln, als_admin);
             }
             return NachLoslassen::Nichts;
         }
@@ -332,6 +399,7 @@ pub(super) unsafe fn maus_losgelassen(fenster: HWND, l: LPARAM) {
                     && ziel_dock.apps.iter().any(|a| a.eintrag.pfad.eq_ignore_ascii_case(&app.eintrag.pfad));
                 if !doppelt {
                     let mut neu = DockApp::neu(app.eintrag, app.gross, false);
+                    neu.geloescht = app.geloescht;
                     neu.da = Feder::neu(0.0);
                     ziel_dock.apps.insert(stelle, neu);
                     ziel_dock.skaliert_fuer = 0.0;
@@ -353,7 +421,13 @@ pub(super) unsafe fn maus_losgelassen(fenster: HWND, l: LPARAM) {
         }
         NachLoslassen::Speichern
     });
+    crate::nummer::schliessen(); // Icon angeklickt statt Zahl getippt
+    ausfuehren(fenster, aktion);
+}
 
+/// Führt aus, was ein Klick ausgelöst hat. Erst hier, weil Starten & Menüs warten können —
+/// solange darf der Zustand nicht ausgeliehen sein.
+unsafe fn ausfuehren(fenster: HWND, aktion: Option<NachLoslassen>) {
     // Ließ sich nicht starten (z. B. Datei gelöscht)? Dann nicht hüpfen, sondern das Dock
     // kurz wackeln lassen — so merkt man, dass etwas nicht stimmt.
     let fehlgeschlagen = |pfad: &str| {
@@ -374,6 +448,11 @@ pub(super) unsafe fn maus_losgelassen(fenster: HWND, l: LPARAM) {
         }
         Some(NachLoslassen::Starten(pfad)) => {
             if !starte_app(&pfad) {
+                fehlgeschlagen(&pfad);
+            }
+        }
+        Some(NachLoslassen::Geloescht(pfad)) => {
+            if !geloescht::angeklickt(fenster, &pfad) && !starte_app(&pfad) {
                 fehlgeschlagen(&pfad);
             }
         }

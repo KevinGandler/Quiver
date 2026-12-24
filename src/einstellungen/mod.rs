@@ -23,14 +23,18 @@
 //   vorschau.rs     die Live-Vorschau
 //   system.rs       alle Windows-Aufrufe
 //   umbenennen.rs   kleiner Dialog "App umbenennen"
+//   hinweis.rs      kleines Fenster beim Start: "Was ist neu", "Quiver ist abgestürzt"
+//   seite_einrichtung.rs  Ersteinrichtung (Docks, Look, Farben)
 
 mod bausteine;
+mod hinweis;
 mod rahmen;
 mod seite_allgemein;
 mod seite_animationen;
 mod seite_apps;
 mod seite_design;
 mod seite_dock;
+mod seite_einrichtung;
 mod seite_info;
 mod seite_musik;
 mod suche;
@@ -40,9 +44,10 @@ mod thema;
 mod umbenennen;
 mod vorschau;
 
+pub use hinweis::hinweis;
 pub use umbenennen::{datei_umbenennen, umbenennen};
 
-use crate::config::{self, Config, DockConfig};
+use crate::config::{self, Config, DockConfig, Kante};
 use crate::sprache::{tr, trf};
 use crate::{autostart, lage, update};
 use bausteine::Weich;
@@ -55,8 +60,12 @@ pub const TITEL: &str = "Quiver – Einstellungen"; // nicht übersetzt: Quiver 
 /// Titel des kleinen Umbenennen-Fensters (auch darüber schließt das Dock es beim Beenden)
 pub const TITEL_UMBENENNEN: &str = "Quiver – Umbenennen"; // nicht übersetzt (siehe oben)
 
+/// Titel vom Fenster "Was ist neu" / "abgestürzt" (hinweis.rs)
+pub const TITEL_HINWEIS: &str = "Quiver – Hinweis"; // nicht übersetzt (siehe oben)
+
 /// Startet das Fenster und wartet, bis es geschlossen wird.
-pub fn starte() {
+/// `erststart`: mit der Ersteinrichtung anfangen
+pub fn starte(erststart: bool) {
     system::com_starten(); // für die Icons in der Vorschau
     let optionen = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -72,14 +81,20 @@ pub fn starte() {
     let _ = eframe::run_native(
         TITEL,
         optionen,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             // Erst die Config (stellt auch die Sprache ein), dann die Schriften passend dazu
-            let app = EinstellungsApp::neu(&cc.egui_ctx);
+            let mut app = EinstellungsApp::neu(&cc.egui_ctx);
+            if erststart {
+                app.einrichtung_starten(true);
+            }
             t::stil_setzen(&cc.egui_ctx, &app.config.allgemein.design);
             Ok(Box::new(app))
         }),
     );
 }
+
+/// Beim Ziehen eines Reglers höchstens so oft speichern (Sekunden)
+const SPEICHER_PAUSE: f64 = 0.15;
 
 /// Dateiname ohne Endung (geht das nicht, der ganze Pfad)
 fn datei_stamm(pfad: &str) -> String {
@@ -148,8 +163,12 @@ struct EinstellungsApp {
     apps: seite_apps::Apps,        // Reiter "Apps": Icons, Rückgängig, Startmenü-Auswahl
     design: seite_design::Zustand, // Seite "Design": offener Reiter, Farbwähler
     meldungen: Meldungen,
-    sicherung: Option<(String, bool)>,         // Ergebnis von Export/Import (Text, ok?)
-    hdr: (f64, Vec<crate::hdr::Monitor>),      // HDR-Monitore (wann zuletzt gelesen, Liste)
+    gespeichert_seit: f64,                                 // wann zuletzt gespeichert wurde
+    einrichtung: Option<seite_einrichtung::Einrichtung>,   // Ersteinrichtung offen?
+    aufnahme: Option<usize>, // dieses Tastenkürzel wird gerade neu eingegeben (kuerzel::DOCKS …)
+    staende: Option<Vec<seite_allgemein::FruehererStand>>, // frühere Stände (erst beim Aufklappen gelesen)
+    sicherung: Option<(String, bool)>, // Ergebnis von Export/Import (Text, ok?)
+    hdr: (f64, Vec<crate::hdr::Monitor>), // HDR-Monitore (wann zuletzt gelesen, Liste)
     update: Arc<Mutex<Option<update::Stand>>>, // Ergebnis der Update-Prüfung (None = nie geprüft)
     installation: Arc<Mutex<Option<Installation>>>, // läuft gerade ein automatisches Update?
 
@@ -183,6 +202,10 @@ impl EinstellungsApp {
             vorschau: vorschau::Vorschau::default(),
             apps: seite_apps::Apps::default(),
             meldungen: Meldungen::default(),
+            gespeichert_seit: 0.0,
+            einrichtung: None,
+            aufnahme: None,
+            staende: None,
             sicherung: None,
             hdr: (f64::NEG_INFINITY, Vec::new()),
             update: Arc::new(Mutex::new(None)),
@@ -224,6 +247,7 @@ impl EinstellungsApp {
         self.seite = seite;
         self.auswahl = auswahl;
         self.loeschen = None;
+        self.aufnahme = None;
         self.seitenwechsel.setze(0.0);
     }
 
@@ -253,6 +277,13 @@ impl EinstellungsApp {
     /// Neues Dock am nächsten freien Platz anlegen (übernimmt den Look des gewählten Docks)
     fn neues_dock(&mut self) {
         let Some((bildschirm, kante)) = self.config.freier_platz() else { return };
+        let neu_index = self.dock_anlegen(bildschirm, kante);
+        self.gehe_zu(Seite::Dock, neu_index);
+        self.reiter = Reiter::Platzierung;
+    }
+
+    /// Leeres Dock an dieser Kante anlegen. Gibt seine Stelle in der Liste zurück.
+    fn dock_anlegen(&mut self, bildschirm: String, kante: Kante) -> usize {
         let einstellungen = self.dock().einstellungen.clone();
         let mut neu = DockConfig {
             id: self.config.neue_id(),
@@ -277,9 +308,7 @@ impl EinstellungsApp {
             }
         }
         self.config.docks.push(neu);
-        let neu_index = self.config.docks.len() - 1;
-        self.gehe_zu(Seite::Dock, neu_index);
-        self.reiter = Reiter::Platzierung;
+        self.config.docks.len() - 1
     }
 
     // ── Updates ─────────────────────────────────────────────
@@ -351,26 +380,35 @@ impl EinstellungsApp {
 
     // ── Speichern ───────────────────────────────────────────
 
-    /// Speichert die Docks. Die App-Listen kommen frisch aus der Datei — die verwaltet das Dock
-    /// (du ziehst ja dort Apps rein und raus), damit hier nichts Altes drübergeschrieben wird.
-    /// Ausnahme: Docks, deren Apps du gerade HIER geändert hast (Reiter "Apps") — die gelten.
-    fn speichern(&mut self, ctx: &egui::Context) {
-        // (Lässt sich die Datei gerade nicht lesen, behalten wir unsere App-Listen.)
+    /// Speichert die Docks. Apps, Lage und Sperre kommen frisch aus der Datei — die ändert auch das
+    /// Dock selbst (Ziehen, Rechtsklick), damit hier nichts Altes drübergeschrieben wird.
+    /// Ausnahme: was du gerade HIER geändert hast — das gilt.
+    fn speichern(&mut self, jetzt: f64) {
+        // (Lässt sich die Datei gerade nicht lesen, behalten wir unseren Stand.)
         if let Some(platte) = config::lade_vorhanden() {
             for dock in self.config.docks.iter_mut() {
-                let hier_geaendert =
-                    self.gespeichert.docks.iter().find(|d| d.id == dock.id).is_some_and(|alt| alt.apps != dock.apps);
-                if hier_geaendert {
-                    continue;
-                }
-                if let Some(d) = platte.docks.iter().find(|d| d.id == dock.id) {
+                let Some(d) = platte.docks.iter().find(|d| d.id == dock.id) else { continue };
+                let alt = self.gespeichert.docks.iter().find(|a| a.id == dock.id);
+                if alt.is_none_or(|a| a.apps == dock.apps) {
                     dock.apps = d.apps.clone();
+                }
+                let Some(alt) = alt else { continue };
+                if alt.position == dock.position {
+                    dock.position = d.position;
+                }
+                let (e, alt_e, neu_e) = (&mut dock.einstellungen, &alt.einstellungen, &d.einstellungen);
+                if alt_e.abstand_unten == e.abstand_unten {
+                    e.abstand_unten = neu_e.abstand_unten;
+                }
+                if alt_e.gesperrt == e.gesperrt {
+                    e.gesperrt = neu_e.gesperrt;
                 }
             }
         }
         config::speichere(&self.config);
         self.gespeichert = self.config.clone();
-        self.gespeichert_melden(ctx.input(|i| i.time));
+        self.gespeichert_melden(jetzt);
+        self.gespeichert_seit = jetzt;
         system::dock_benachrichtigen();
     }
 
@@ -391,7 +429,7 @@ impl EinstellungsApp {
     }
 
     /// Wieder ins Fenster geklickt? Dann Lage + Apps frisch von der Platte holen — vielleicht
-    /// wurde inzwischen ein Dock mit der Maus verschoben oder es wurden Apps reingezogen.
+    /// wurde inzwischen ein Dock mit der Maus verschoben, gesperrt oder es wurden Apps reingezogen.
     fn frisch_von_platte(&mut self) {
         let Some(platte) = config::lade_vorhanden() else { return };
         for (dock, alt) in self.config.docks.iter_mut().zip(self.gespeichert.docks.iter_mut()) {
@@ -399,6 +437,7 @@ impl EinstellungsApp {
                 for ziel in [&mut *dock, &mut *alt] {
                     ziel.position = d.position;
                     ziel.einstellungen.abstand_unten = d.einstellungen.abstand_unten;
+                    ziel.einstellungen.gesperrt = d.einstellungen.gesperrt;
                     ziel.apps = d.apps.clone();
                 }
             }
@@ -407,17 +446,67 @@ impl EinstellungsApp {
 }
 
 impl EinstellungsApp {
+    /// Navigation + die gewählte Seite (alles außer der Ersteinrichtung)
+    fn seiten(&mut self, ui: &mut egui::Ui, a: &rahmen::Aufteilung) {
+        let ctx = ui.ctx().clone();
+        self.hintergrund(ui, a);
+        self.navigation(ui, a);
+        self.titelleiste(ui, a);
+
+        // Inhalt — gleitet beim Seitenwechsel ein Stück von rechts herein
+        let s = self.seitenwechsel.zu(&ctx, 1.0, 12.0);
+        let inhalt = a.inhalt.translate(egui::Vec2::new((1.0 - s) * 14.0, 0.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(inhalt), |ui| {
+            ui.multiply_opacity(s);
+            match self.seite {
+                _ if suche::aktiv() => self.seite_suche(ui),
+                Seite::Dock => self.seite_dock(ui),
+                Seite::Allgemein => self.seite_allgemein(ui),
+                Seite::Musik => self.seite_musik(ui),
+                Seite::Design => self.seite_design(ui),
+                Seite::Animationen => self.seite_animationen(ui),
+                Seite::Info => self.seite_info(ui),
+            }
+        });
+
+        // Auf einen Treffer geklickt → dorthin, Suche weg
+        if let Some(sprung) = suche::sprung_nehmen() {
+            self.suche.clear();
+            match sprung {
+                suche::Sprung::Dock(i, r) => {
+                    self.gehe_zu(Seite::Dock, i);
+                    self.reiter = Reiter::ALLE[r as usize];
+                }
+                suche::Sprung::Allgemein => self.gehe_zu(Seite::Allgemein, self.auswahl),
+                suche::Sprung::Musik => self.gehe_zu(Seite::Musik, self.auswahl),
+                suche::Sprung::Design => self.gehe_zu(Seite::Design, self.auswahl),
+                suche::Sprung::Animationen => self.gehe_zu(Seite::Animationen, self.auswahl),
+                suche::Sprung::Info => self.gehe_zu(Seite::Info, self.auswahl),
+            }
+            self.seitenwechsel.setze(0.0);
+        }
+
+        // Startmenü-Auswahl (falls offen) — liegt über allem
+        self.auswahl_zeigen(ui, a.fenster);
+    }
+
     /// Suchergebnisse: alle Seiten, aber nur die passenden Zeilen (siehe suche.rs)
     fn seite_suche(&mut self, ui: &mut egui::Ui) {
         bausteine::seiten_titel(ui, tr("Suche"), tr("Klick auf eine Überschrift springt dorthin"));
         ui.add_space(thema::A4);
         let gewaehlt = self.auswahl;
         bausteine::rollbereich(ui, "suche", |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0; // Gruppen ohne Treffer sollen keinen Platz brauchen
             suche::ort(tr("Allgemein").into(), suche::Sprung::Allgemein);
             ui.push_id("s_allgemein", |ui| self.allgemein_inhalt(ui));
             for i in 0..self.config.docks.len() {
-                self.auswahl = i;
                 let (id, name) = (self.config.docks[i].id, self.config.docks[i].name.clone());
+                // Nur das gewählte Dock — sonst stünde alles so oft da, wie es Docks gibt.
+                // Andere findet man mit ihrem Namen: "links zoom"
+                if i != gewaehlt && !suche::nennt(&name) {
+                    continue;
+                }
+                self.auswahl = i;
                 for (k, reiter) in Reiter::ALLE.iter().enumerate() {
                     suche::ort(format!("{name} › {}", reiter.name()), suche::Sprung::Dock(i, k as u8));
                     ui.push_id(("s_dock", id, k), |ui| match reiter {
@@ -447,6 +536,9 @@ impl EinstellungsApp {
 impl eframe::App for EinstellungsApp {
     // Beim Schließen (egal wie: X, Esc, Dock beendet) merken, wo das Fenster war
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.config != self.gespeichert {
+            self.speichern(self.gespeichert_seit); // mitten im Ziehen geschlossen
+        }
         system::lage_merken();
     }
 
@@ -485,45 +577,11 @@ impl eframe::App for EinstellungsApp {
         ui.multiply_opacity(ein);
 
         let aufteilung = rahmen::Aufteilung::von(ui.max_rect());
-        self.hintergrund(ui, &aufteilung);
-        self.navigation(ui, &aufteilung);
-        self.titelleiste(ui, &aufteilung);
-
-        // Inhalt — gleitet beim Seitenwechsel ein Stück von rechts herein
-        let s = self.seitenwechsel.zu(&ctx, 1.0, 12.0);
-        let inhalt = aufteilung.inhalt.translate(egui::Vec2::new((1.0 - s) * 14.0, 0.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(inhalt), |ui| {
-            ui.multiply_opacity(s);
-            match self.seite {
-                _ if suche::aktiv() => self.seite_suche(ui),
-                Seite::Dock => self.seite_dock(ui),
-                Seite::Allgemein => self.seite_allgemein(ui),
-                Seite::Musik => self.seite_musik(ui),
-                Seite::Design => self.seite_design(ui),
-                Seite::Animationen => self.seite_animationen(ui),
-                Seite::Info => self.seite_info(ui),
-            }
-        });
-
-        // Auf einen Treffer geklickt → dorthin, Suche weg
-        if let Some(sprung) = suche::sprung_nehmen() {
-            self.suche.clear();
-            match sprung {
-                suche::Sprung::Dock(i, r) => {
-                    self.gehe_zu(Seite::Dock, i);
-                    self.reiter = Reiter::ALLE[r as usize];
-                }
-                suche::Sprung::Allgemein => self.gehe_zu(Seite::Allgemein, self.auswahl),
-                suche::Sprung::Musik => self.gehe_zu(Seite::Musik, self.auswahl),
-                suche::Sprung::Design => self.gehe_zu(Seite::Design, self.auswahl),
-                suche::Sprung::Animationen => self.gehe_zu(Seite::Animationen, self.auswahl),
-                suche::Sprung::Info => self.gehe_zu(Seite::Info, self.auswahl),
-            }
-            self.seitenwechsel.setze(0.0);
+        if self.einrichtung.is_some() {
+            self.seite_einrichtung(ui);
+        } else {
+            self.seiten(ui, &aufteilung);
         }
-
-        // Startmenü-Auswahl (falls offen) — liegt über allem
-        self.auswahl_zeigen(ui, aufteilung.fenster);
 
         // Würde die Änderung ein Dock über ein anderes schieben? Dann rückgängig machen.
         let jetzt = ctx.input(|i| i.time);
@@ -536,11 +594,58 @@ impl eframe::App for EinstellungsApp {
             self.warnen(jetzt, tr("Würde ein anderes Dock überdecken"));
         }
         if self.config != self.gespeichert {
-            self.speichern(&ctx);
+            // Solange ein Regler gezogen wird, reicht es ein paar Mal pro Sekunde (die Docks ziehen
+            // trotzdem live mit). Nach dem Loslassen kommt der letzte Stand immer auf die Platte.
+            let warten = SPEICHER_PAUSE - (jetzt - self.gespeichert_seit);
+            if warten > 0.0 && ctx.input(|i| i.pointer.any_down()) {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(warten));
+            } else {
+                self.speichern(jetzt);
+            }
         }
         self.meldungen_zeigen(ui, &aufteilung);
         if !self.maximiert {
             rahmen::groesse_aendern_griffe(ui, aufteilung.fenster);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dock verschoben/gesperrt, während die Einstellungen offen sind → ein Regler hier macht das
+    /// nicht rückgängig. Was HIER geändert wurde, gilt aber.
+    #[test]
+    fn speichern_behaelt_aenderungen_vom_dock() {
+        let _sperre = config::APPDATA_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("quiver_einst_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        unsafe { std::env::set_var("APPDATA", &tmp) };
+        let text = "[allgemein]\nupdate_pruefen = false\n\n[[dock]]\nid = 1\nname = \"A\"\n";
+        config::speichere(&config::aus_text(text).unwrap());
+        let ctx = egui::Context::default();
+        let mut app = EinstellungsApp::neu(&ctx);
+
+        let mut vom_dock = config::lade();
+        vom_dock.docks[0].position = 0.9;
+        vom_dock.docks[0].einstellungen.abstand_unten = 77;
+        vom_dock.docks[0].einstellungen.gesperrt = true;
+        config::speichere(&vom_dock);
+
+        app.dock().einstellungen.icon_groesse = 60;
+        app.speichern(1.0);
+        let d = config::lade().docks.remove(0);
+        assert_eq!((d.position, d.einstellungen.abstand_unten), (0.9, 77));
+        assert!(d.einstellungen.gesperrt);
+        assert_eq!(d.einstellungen.icon_groesse, 60);
+
+        app.dock().position = 0.2;
+        app.dock().einstellungen.gesperrt = false;
+        app.speichern(2.0);
+        let d = config::lade().docks.remove(0);
+        assert_eq!(d.position, 0.2);
+        assert!(!d.einstellungen.gesperrt);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

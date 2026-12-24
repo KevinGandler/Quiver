@@ -1,0 +1,37 @@
+# Was ist neu? — steht im Fenster nach einem Update und unter "Updates & Info".
+# Die neueste Version steht oben. Ihre Nummer muss mindestens so hoch sein wie in der Cargo.toml.
+# art: "neu", "besser" oder "behoben" — Texte auf Deutsch und Englisch (für alle anderen Sprachen).
+
+[[version]]
+nummer = "0.22.0"
+punkte = [
+    { art = "neu", de = "Ersteinrichtung: Docks pro Bildschirm, Dock-Look und Farben des Fensters gleich beim ersten Start wählen", en = "First-run setup: pick docks per screen, their look and the window colors right at the first start" },
+    { art = "neu", de = "App per Nummer starten: Strg + Alt + W zeigt Nummern über den Icons, Zahl eintippen, fertig", en = "Launch apps by number: Ctrl + Alt + W shows numbers above the icons, type one, done" },
+    { art = "neu", de = "Tastenkürzel frei wählbar", en = "Choose your own keyboard shortcuts" },
+    { art = "neu", de = "Frühere Stände: Quiver merkt sich deine letzten 10 Dock-Aufstellungen", en = "Earlier versions: Quiver remembers your last 10 dock setups" },
+    { art = "neu", de = "Aussehen mit einem Klick auf alle Docks übertragen", en = "Apply a look to all docks with one click" },
+    { art = "neu", de = "Dieses Fenster zeigt nach jedem Update, was neu ist", en = "This window shows what's new after every update" },
+    { art = "neu", de = "Gelöschte Programme erkennst du am zerfallenen Icon mit Warndreieck", en = "Removed programs now show a crumbling icon with a warning sign" },
+    { art = "besser", de = "Einstellungen aufgeräumt: ruhigere Listen, bessere Suche, einheitliche Knöpfe", en = "Tidier settings: calmer lists, better search, consistent buttons" },
+    { art = "besser", de = "Sicherungen enthalten jetzt auch eigene Icons und Verknüpfungen", en = "Backups now include custom icons and shortcuts" },
+    { art = "besser", de = "Updates werden vor dem Installieren per Prüfsumme geprüft", en = "Updates are verified by checksum before installing" },
+    { art = "besser", de = "Nach einem Absturz fragt Quiver, ob du den Fehler melden willst", en = "After a crash, Quiver offers to report the problem" },
+    { art = "behoben", de = "Laufende Apps im Epic Games Launcher und andere werden zuverlässiger erkannt", en = "Running apps such as the Epic Games Launcher are detected more reliably" },
+    { art = "behoben", de = "„Aussehen zurücksetzen“ ändert nur noch das Aussehen, nicht mehr das Verhalten", en = "“Reset look” no longer resets the behavior too" },
+]
+
+[[version]]
+nummer = "0.21.1"
+punkte = [
+    { art = "neu", de = "20 Farb-Designs für das Einstellungsfenster und ein eigenes", en = "20 color designs for the settings window, plus your own" },
+    { art = "neu", de = "Widget: Lautstärke-Regler am Dock", en = "Widget: volume slider next to the dock" },
+    { art = "neu", de = "Apps und Docks in den Listen per Ziehen sortieren", en = "Sort apps and docks in the lists by dragging" },
+]
+
+[[version]]
+nummer = "0.21.0"
+punkte = [
+    { art = "neu", de = "Widget: Musik-Player am Dock", en = "Widget: music player next to the dock" },
+    { art = "neu", de = "HDR automatisch für ausgewählte Programme", en = "Automatic HDR for selected programs" },
+    { art = "besser", de = "Einstellungen neu aufgebaut", en = "Rebuilt settings" },
+]

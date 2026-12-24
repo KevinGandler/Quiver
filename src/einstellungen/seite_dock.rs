@@ -5,7 +5,7 @@
 use super::bausteine::{self as b, Art};
 use super::symbole;
 use super::thema::{self as t, A1, A2, A3, A4};
-use super::{EinstellungsApp, Reiter};
+use super::{EinstellungsApp, Reiter, Seite};
 use crate::config::{EigenerLook, Einstellungen, Kante};
 use crate::lage;
 use crate::sprache::{tr, trf, trk};
@@ -29,10 +29,7 @@ impl EinstellungsApp {
         self.dock_kopf(ui);
         ui.add_space(A4);
 
-        // Vorschau: wächst mit dem Fenster, lässt aber immer genug Platz für die Einstellungen.
-        // Senkrechte Docks brauchen mehr Höhe. (Hängt NICHT von den Reglern ab → nichts springt.)
-        let (anteil, max) = if self.config.docks[i].kante.waagrecht() { (0.27, 200.0) } else { (0.36, 290.0) };
-        let hoehe = (ui.available_height() * anteil).clamp(118.0, max);
+        let hoehe = self.vorschau_hoehe(ui);
         self.vorschau.zeigen(ui, &self.config, i, hoehe);
 
         let namen: Vec<&str> = Reiter::ALLE.iter().map(|r| r.name()).collect();
@@ -54,6 +51,14 @@ impl EinstellungsApp {
                 Reiter::Verhalten => self.reiter_verhalten(ui),
             }
         });
+    }
+
+    /// Höhe der Vorschau: wächst mit dem Fenster, lässt aber immer genug Platz für die Einstellungen.
+    /// Senkrechte Docks brauchen mehr Höhe. (Hängt NICHT von den Reglern ab → nichts springt.)
+    pub(super) fn vorschau_hoehe(&self, ui: &egui::Ui) -> f32 {
+        let waagrecht = self.config.docks[self.index()].kante.waagrecht();
+        let (anteil, max) = if waagrecht { (0.23, 170.0) } else { (0.36, 290.0) };
+        (ui.available_height() * anteil).clamp(110.0, max)
     }
 
     /// Kopf: Name (zum Umbenennen anklicken), wo es sitzt, rechts Ein/Aus + Löschen
@@ -225,21 +230,15 @@ impl EinstellungsApp {
             Kante::Rechts => tr("Abstand nach links"),
         };
         b::gruppe(ui, tr("Position"), |g| {
-            g.regler(entlang, tr("Wo das Dock entlang der Kante sitzt"), &mut dock.position, 0.0..=1.0, |v| {
+            g.regler(entlang, "", &mut dock.position, 0.0..=1.0, |v| {
                 if (v - 0.5).abs() < 0.005 {
                     tr("Mitte").into()
                 } else {
                     format!("{:.0} %", v * 100.0)
                 }
             });
-            g.regler(
-                quer,
-                tr("Wie weit das Dock vom Bildschirmrand weg ist"),
-                &mut dock.einstellungen.abstand_unten,
-                0..=max_abstand,
-                |v| format!("{v:.0} px"),
-            );
-            g.zeile(tr("Ausrichten"), tr("Schnell in die Mitte oder zurück an den Rand"), 230.0, |ui| {
+            g.regler(quer, "", &mut dock.einstellungen.abstand_unten, 0..=max_abstand, |v| format!("{v:.0} px"));
+            g.zeile(tr("Ausrichten"), "", 230.0, |ui| {
                 if b::knopf(ui, tr("An den Rand"), Art::Normal).clicked() {
                     dock.einstellungen.abstand_unten = Einstellungen::default().abstand_unten;
                 }
@@ -247,12 +246,38 @@ impl EinstellungsApp {
                     dock.position = 0.5;
                 }
             });
-            g.schalter(tr("Fixiert"), tr("Aus = mit der Maus verschieben"), &mut dock.fixiert);
-            g.schalter(
-                tr("Dock sperren"),
-                tr("Apps nicht verschieben, entfernen oder hinzufügen"),
-                &mut dock.einstellungen.gesperrt,
-            );
+            g.schalter(tr("Dock-Position sperren"), tr("Aus = mit der Maus verschieben"), &mut dock.fixiert);
+        });
+        b::gruppe(ui, tr("Sichtbarkeit"), |g| {
+            if let Some(neu) = g.auswahl(
+                tr("Ebene"),
+                tr("Nur Desktop = liegt hinter allen Fenstern"),
+                egui::Id::unique(("ebene", id)),
+                &[tr("Immer oben"), tr("Nur Desktop")],
+                dock.nur_desktop as usize,
+                &[],
+                "",
+            ) {
+                dock.nur_desktop = neu == 1;
+            }
+            g.schalter(tr("Automatisch ausblenden"), tr("Maus an den Rand holt es zurück"), &mut dock.auto_ausblenden);
+            if dock.auto_ausblenden {
+                let e = &mut dock.einstellungen;
+                g.regler(
+                    tr("Einblenden nach"),
+                    tr("So lange muss die Maus am Rand bleiben"),
+                    &mut e.einblenden_ms,
+                    0..=1500,
+                    |v| format!("{v:.0} ms"),
+                );
+                g.regler(
+                    tr("Ausblenden nach"),
+                    tr("So lange muss die Maus weg sein"),
+                    &mut e.ausblenden_ms,
+                    100..=5000,
+                    |v| format!("{v:.0} ms"),
+                );
+            }
         });
     }
 
@@ -273,15 +298,13 @@ impl EinstellungsApp {
         let eigene = &mut config.allgemein.looks;
         let e = &mut config.docks[i].einstellungen;
         b::gruppe(ui, tr("Stil"), |g| {
-            g.frei(|ui| look_kacheln(ui, e, eigene));
+            g.frei(|ui| look_kacheln(ui, e, eigene, true));
         });
         b::gruppe(ui, tr("Größe"), |g| {
             g.regler(tr("Icon-Größe"), tr("Bei 100 % Windows-Skalierung"), &mut e.icon_groesse, 24..=128, |v| {
                 format!("{v:.0} px")
             });
-            g.regler(tr("Abstand"), tr("Platz zwischen zwei Icons"), &mut e.icon_abstand, 0..=40, |v| {
-                format!("{v:.0} px")
-            });
+            g.regler(tr("Abstand zwischen Icons"), "", &mut e.icon_abstand, 0..=40, |v| format!("{v:.0} px"));
             g.frei(|ui| {
                 b::hinweis(
                     ui,
@@ -304,9 +327,7 @@ impl EinstellungsApp {
             });
         });
         b::gruppe(ui, tr("Form"), |g| {
-            g.regler(tr("Ecken-Radius"), tr("Wie rund das Dock ist"), &mut e.ecken_radius, 0.0..=60.0, |v| {
-                format!("{v:.0} px")
-            });
+            g.regler(tr("Ecken-Radius"), "", &mut e.ecken_radius, 0.0..=60.0, |v| format!("{v:.0} px"));
             g.regler(tr("Innenabstand"), tr("Platz zwischen Icons und Rand"), &mut e.innenabstand, 0..=40, |v| {
                 format!("{v:.0} px")
             });
@@ -330,22 +351,50 @@ impl EinstellungsApp {
                 g.farbe(tr("Hover-Kachel"), "", &mut e.hover_farbe);
             },
         );
+        let muster = e.clone();
+        let andere = || config.docks.iter().filter(|d| d.id != id);
+        let mehrere = andere().next().is_some();
+        let alle_gleich = andere().all(|d| d.einstellungen.gleiches_aussehen(&muster));
+        // Wie die anderen Docks vorher aussahen — "Rückgängig" gibt es, solange alle noch gleich sind
+        let merk_id = egui::Id::unique(("aussehen_vorher", id));
+        let vorher: Option<Vec<(u32, Einstellungen)>> = ui.data(|d| d.get_temp(merk_id)).filter(|_| alle_gleich);
+        let (mut uebertragen, mut zurueck) = (false, false);
         b::gruppe(ui, "", |g| {
-            g.zeile(tr("Aussehen zurücksetzen"), tr("Die Position bleibt"), 130.0, |ui| {
+            if mehrere {
+                g.zeile(tr("Aussehen auf alle Docks übertragen"), tr("Größe, Form und Farben"), 130.0, |ui| {
+                    if vorher.is_some() {
+                        zurueck = b::knopf(ui, tr("Rückgängig"), Art::Normal).clicked();
+                    } else {
+                        ui.add_enabled_ui(!alle_gleich, |ui| {
+                            uebertragen = b::knopf(ui, tr("Übertragen"), Art::Normal).clicked();
+                        });
+                    }
+                });
+            }
+            g.zeile(tr("Aussehen zurücksetzen"), tr("Position und Verhalten bleiben"), 130.0, |ui| {
                 if b::knopf(ui, tr("Zurücksetzen"), Art::Gefahr).clicked() {
-                    let abstand = e.abstand_unten;
-                    *e = Einstellungen::default();
-                    e.abstand_unten = abstand;
+                    config.docks[i].einstellungen.aussehen_von(&Einstellungen::default());
                 }
             });
         });
+        if uebertragen {
+            let alt: Vec<_> = config.docks.iter().map(|d| (d.id, d.einstellungen.clone())).collect();
+            ui.data_mut(|d| d.insert_temp(merk_id, alt));
+            config.docks.iter_mut().for_each(|d| d.einstellungen.aussehen_von(&muster));
+        }
+        if let Some(alt) = vorher.filter(|_| zurueck) {
+            for d in &mut config.docks {
+                if let Some((_, e)) = alt.iter().find(|(id, _)| *id == d.id) {
+                    d.einstellungen.aussehen_von(e);
+                }
+            }
+        }
     }
 
     // ── Reiter "Verhalten" ──────────────────────────────────
 
     pub(super) fn reiter_verhalten(&mut self, ui: &mut egui::Ui) {
         let dock = self.dock();
-        let id = dock.id;
         b::gruppe(ui, tr("Maus"), |g| {
             let e = &mut dock.einstellungen;
             g.regler("Zoom", tr("Probier's oben in der Vorschau aus"), &mut e.hover_zoom, 1.0..=1.8, |v| {
@@ -393,37 +442,21 @@ impl EinstellungsApp {
                 &mut dock.einstellungen.aufmerksam,
             );
         });
-        b::gruppe(ui, tr("Sichtbarkeit"), |g| {
-            if let Some(neu) = g.auswahl(
-                tr("Ebene"),
-                tr("Nur Desktop = liegt hinter allen Fenstern"),
-                egui::Id::unique(("ebene", id)),
-                &[tr("Immer oben"), tr("Nur Desktop")],
-                dock.nur_desktop as usize,
-                &[],
-                "",
-            ) {
-                dock.nur_desktop = neu == 1;
-            }
-            g.schalter(tr("Automatisch ausblenden"), tr("Maus an den Rand holt es zurück"), &mut dock.auto_ausblenden);
-            if dock.auto_ausblenden {
-                let e = &mut dock.einstellungen;
-                g.regler(
-                    tr("Einblenden nach"),
-                    tr("So lange muss die Maus am Rand bleiben"),
-                    &mut e.einblenden_ms,
-                    0..=1500,
-                    |v| format!("{v:.0} ms"),
+        // Zwei Klick-/Anzeige-Einstellungen gelten für alle Docks → Wegweiser, weil man sie hier sucht
+        if !super::suche::aktiv() {
+            let mut hin = false;
+            b::gruppe(ui, "", |g| {
+                g.zeile(
+                    tr("Zu laufender App wechseln, im Vollbild ausblenden"),
+                    tr("Gilt für alle Docks — steht unter „Allgemein“"),
+                    100.0,
+                    |ui| hin = b::knopf(ui, tr("Öffnen"), Art::Normal).clicked(),
                 );
-                g.regler(
-                    tr("Ausblenden nach"),
-                    tr("So lange muss die Maus weg sein"),
-                    &mut e.ausblenden_ms,
-                    100..=5000,
-                    |v| format!("{v:.0} ms"),
-                );
+            });
+            if hin {
+                self.gehe_zu(Seite::Allgemein, self.auswahl);
             }
-        });
+        }
     }
 }
 
@@ -442,9 +475,9 @@ enum Kachel {
 }
 
 /// Die Looks als Kacheln (passen sich der Breite an: 2 bis 5 nebeneinander):
-/// erst die fertigen, dann die eigenen, am Ende "+ Speichern" für die aktuellen Farben.
+/// erst die fertigen, dann die eigenen, am Ende "+ Speichern" für die aktuellen Farben (`mit_neu`).
 /// Eigene Looks: Doppelklick auf den Namen = umbenennen, × oben rechts = löschen.
-fn look_kacheln(ui: &mut egui::Ui, e: &mut Einstellungen, eigene: &mut Vec<EigenerLook>) {
+pub(super) fn look_kacheln(ui: &mut egui::Ui, e: &mut Einstellungen, eigene: &mut Vec<EigenerLook>, mit_neu: bool) {
     let farben = |k: Kachel, eigene: &[EigenerLook]| -> Option<LookFarben> {
         match k {
             Kachel::Fertig(i) => LOOKS.get(i).map(|(n, hg, r, h)| (tr(n).to_string(), *hg, *r, *h)),
@@ -457,7 +490,7 @@ fn look_kacheln(ui: &mut egui::Ui, e: &mut Einstellungen, eigene: &mut Vec<Eigen
         || eigene.iter().any(|l| e.hintergrund == l.hintergrund && e.rand == l.rand && e.hover_farbe == l.hover_farbe);
     let mut kacheln: Vec<Kachel> = (0..LOOKS.len()).map(Kachel::Fertig).collect();
     kacheln.extend((0..eigene.len()).map(Kachel::Eigen));
-    if eigene.len() < EIGENE_MAX {
+    if mit_neu && eigene.len() < EIGENE_MAX {
         kacheln.push(Kachel::Neu);
     }
 
@@ -467,7 +500,7 @@ fn look_kacheln(ui: &mut egui::Ui, e: &mut Einstellungen, eigene: &mut Vec<Eigen
 
     let abstand = A3;
     let breite = ui.available_width();
-    let spalten = (((breite + abstand) / (104.0 + abstand)).floor() as usize).clamp(2, 5);
+    let spalten = (((breite + abstand) / (96.0 + abstand)).floor() as usize).clamp(2, 6);
     let kachel_b = (breite - abstand * (spalten - 1) as f32) / spalten as f32;
     let zeilen = kacheln.len().div_ceil(spalten);
     let hoehe = 78.0;
@@ -525,7 +558,7 @@ fn look_kacheln(ui: &mut egui::Ui, e: &mut Einstellungen, eigene: &mut Vec<Eigen
         let helligkeit = (hg[0] as f32 * 0.3 + hg[1] as f32 * 0.59 + hg[2] as f32 * 0.11) * (hg[3] as f32 / 255.0)
             + 30.0 * (1.0 - hg[3] as f32 / 255.0);
         // Gleiches Schiefergrau wie die große Vorschau (helle Looks auf hellem Grund)
-        let tapete = if helligkeit > 140.0 { Color32::from_rgb(150, 158, 176) } else { Color32::from_rgb(46, 52, 68) };
+        let tapete = if helligkeit > 140.0 { Color32::from_rgb(150, 158, 176) } else { t::KACHEL_GRUND };
         p.rect_filled(bild, CornerRadius::same(t::R_MITTEL), t::mische(tapete, Color32::WHITE, 0.04 * h));
         let mini = Rect::from_center_size(
             bild.center() + Vec2::new(0.0, 7.0),
